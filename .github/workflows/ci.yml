@@ -109,4 +109,4 @@ jobs:
       - name: Checksums
         run: cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
-        with: {prerelease: true, name: "3MFusion 0.5.0 beta", body_path: .github/RELEASE.md, files: "release/*", fail_on_unmatched_files: true}
+        with: {prerelease: false, make_latest: "true", name: "3MFusion 0.5.0 beta", body_path: .github/RELEASE.md, files: "release/*", fail_on_unmatched_files: true}
