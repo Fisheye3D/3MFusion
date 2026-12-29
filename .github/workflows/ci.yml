@@ -9,13 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        task: [test, package]
+        task: [package, test 1, test 2, test 3]
         system:
           - {os: windows-2022, name: windows-x64, python: "3.13", lock: requirements.lock}
           - {os: macos-15, name: mac-apple-silicon, python: "3.13", lock: requirements.lock}
@@ -41,15 +44,25 @@ jobs:
           python -m pip install --no-deps -r ${{ matrix.system.lock }}
           python -m pip install --no-deps --no-build-isolation -e .
       - name: Geometry and file tests
-        if: matrix.task == 'test'
+        if: matrix.task != 'package'
         run: |
-          python -m pytest -q -n auto -m "not gui" --tb=short --durations=10 2>&1 | tee test.log || {
+          case "${{ matrix.task }}" in          # three parts of about the same length; part 3 takes every new test file
+            "test 1") files="tests/test_assembly.py" ;;
+            "test 2") files="tests/test_split.py tests/test_rough_models.py tests/test_boundary_repair.py tests/test_connectors.py tests/test_areas.py" ;;
+            *) files="tests --ignore=tests/test_assembly.py --ignore=tests/test_split.py --ignore=tests/test_rough_models.py
+                      --ignore=tests/test_boundary_repair.py --ignore=tests/test_connectors.py --ignore=tests/test_areas.py" ;;
+          esac
+          python -m pytest $files -q -n auto -m "not gui" --tb=short --durations=10 2>&1 | tee test.log || {
             grep -E '^(FAILED|ERROR|E  )' test.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error title=Failed tests::/'
             exit 1
           }
       - name: Interface tests
-        if: matrix.task == 'test' && runner.os == 'Linux'          # the other hosted runners have no usable OpenGL
-        run: xvfb-run -a python -m pytest -q -m gui
+        if: matrix.task == 'test 3' && runner.os == 'Linux'          # the other hosted runners have no usable OpenGL
+        run: |
+          xvfb-run -a python -m pytest -q -m gui --tb=short 2>&1 | tee test.log || {
+            grep -E '^(FAILED|ERROR|E  )' test.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error title=Failed tests::/'
+            exit 1
+          }
       - name: Package
         if: matrix.task == 'package'
         run: |

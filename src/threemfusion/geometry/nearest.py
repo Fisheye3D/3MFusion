@@ -30,6 +30,9 @@ def _load():
     if "dash" in fake:
         for attr in ("html", "dcc", "Dash"):
             setattr(sys.modules["dash"], attr, None)
+    if "open3d.ml" not in sys.modules:              # machine learning extras; older versions want scikit-learn for them
+        sys.modules["open3d.ml"] = types.ModuleType("open3d.ml")
+        fake.append("open3d.ml")
     try:
         import open3d
     finally:
