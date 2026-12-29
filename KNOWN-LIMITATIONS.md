@@ -38,5 +38,5 @@ Version 0.5.0. Nothing here is hidden by the app: it reports each of these cases
 
 - A real print. Clearances are measured in the model, not on plastic. Print the fit coupon first.
 - Opening the exports in the window of Bambu Studio. Its command line reads them, keeps every part in place, and saves them again. OrcaSlicer was tested with version 0.1.0, and the file format has not changed since.
-- macOS and Linux. The builds are configured but were never run.
+- macOS and Linux on a real computer. GitHub builds the installers and runs the automatic tests and a self-test there, but nobody has used them yet.
 - A second Windows computer.
