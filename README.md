@@ -16,7 +16,7 @@ Get the file for your system from the [releases page](https://github.com/Fisheye
 | System | File | How far it is tested |
 | --- | --- | --- |
 | Windows 10 or 11, 64-bit | `3MFusion_Windows_Installer_V0.5.0-beta_x64.exe` | Used and tested on one Windows 11 PC |
-| Mac with Apple silicon (M1 or newer), macOS 14 or newer | `3MFusion_Mac_V0.5.0-beta_AppleSilicon.dmg` | Built by GitHub. **Never tried on a real Mac** |
+| Mac with Apple silicon (M1 or newer), macOS 14 or newer | Coming soon to the same release | Still being built and tested by GitHub |
 | Mac with Intel chip, macOS 14 or newer | `3MFusion_Mac_V0.5.0-beta_Intel.dmg` | Built by GitHub with older versions of three libraries. **Never tried on a real Mac** |
 | Linux, 64-bit Intel or AMD, Ubuntu 22.04 or later | `3MFusion_Linux_V0.5.0-beta_x86_64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
 | Linux, 64-bit ARM, Ubuntu 24.04 or later | `3MFusion_Linux_V0.5.0-beta_aarch64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
