@@ -9,9 +9,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
@@ -45,7 +42,11 @@ jobs:
           python -m pip install --no-deps --no-build-isolation -e .
       - name: Geometry and file tests
         if: matrix.task == 'test'
-        run: python -m pytest -q -n auto -m "not gui"
+        run: |
+          python -m pytest -q -n auto -m "not gui" --tb=short --durations=10 2>&1 | tee test.log || {
+            grep -E '^(FAILED|ERROR|E  )' test.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error title=Failed tests::/'
+            exit 1
+          }
       - name: Interface tests
         if: matrix.task == 'test' && runner.os == 'Linux'          # the other hosted runners have no usable OpenGL
         run: xvfb-run -a python -m pytest -q -m gui
