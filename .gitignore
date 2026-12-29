@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+release/
+.pytest_cache/
+*.egg-info/
+test-output/
+build-backups/
+test-results/
+/3MFusion-*-setup.exe
+/3MFusion-Guide.pdf

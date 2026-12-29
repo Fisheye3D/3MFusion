@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=3MFusion
+Comment=Split painted 3MF models into printable solid parts
+Exec=3MFusion %F
+Icon=3mfusion
+Categories=Graphics;3DGraphics;
+MimeType=model/3mf;model/stl;model/obj;
+Terminal=false

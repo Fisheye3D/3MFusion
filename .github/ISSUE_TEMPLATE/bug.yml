@@ -1,0 +1,25 @@
+name: Beta test report
+description: Something went wrong, or you want to say that it works
+labels: [bug]
+body:
+  - type: dropdown
+    id: system
+    attributes: {label: System, options: [Windows 11, Windows 10, macOS, Linux]}
+    validations: {required: true}
+  - type: input
+    id: details
+    attributes: {label: Version of 3MFusion and of your system, placeholder: "0.5.0 beta, macOS 15.6 on an M2"}
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes: {label: What did you do, and what happened?, description: Step by step. Screenshots can be dropped in here.}
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes: {label: What did you expect?}
+  - type: textarea
+    id: messages
+    attributes: {label: Messages at the bottom of the window, description: Copy the text here. Remove anything private such as folder names., render: text}
+  - type: textarea
+    id: model
+    attributes: {label: The model, description: A link to the model. Attach the file only if its license allows you to share it.}

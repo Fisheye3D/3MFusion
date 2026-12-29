@@ -1,0 +1,164 @@
+"""Measure split results. Every figure here is computed, never assumed."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import manifold3d as m3
+import numpy as np
+
+from ..model import Paint, Part
+from .nearest import SurfaceIndex
+from .solid import Diagnosis, Shells, diagnose, from_arrays, to_arrays
+from .surface import boundary_segments, face_areas, regions
+
+
+@dataclass
+class PartReport:
+    diagnosis: Diagnosis
+    is_solid: bool
+    pieces: int
+    problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.is_solid and not self.problems
+
+
+@dataclass
+class SplitReport:
+    parts: list[PartReport]
+    original_volume: float = 0.0
+    parts_volume: float = 0.0
+    missing_volume: float = 0.0         # in the original, in no part
+    extra_volume: float = 0.0           # in a part, not in the original
+    overlap_volume: float = 0.0         # in two parts at once
+    surface_deviation: float = 0.0      # mm, largest distance from the outside to the parts
+    color_border_error: float = 0.0     # mm, 99th percentile distance of wrongly colored surface from its border
+    color_border_max: float = 0.0       # mm, largest such distance found
+    color_area_error: float = 0.0       # share of the painted area that ended up in another color
+    clearance_volume: float = 0.0       # removed on purpose
+    lost: list = field(default_factory=list)    # painted areas that took another color: (label, mm2, points)
+    problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems and all(p.ok for p in self.parts)
+
+
+def check_part(v, f, full: bool = True) -> PartReport:
+    d = diagnose(v, f, self_intersections=full)
+    s = from_arrays(v, f)
+    pieces = Shells(s).volume if s is not None else []
+    r = PartReport(d, s is not None, len(pieces) if s is not None else d.components)
+    if d.open_edges:
+        r.problems.append("%d open edges" % d.open_edges)
+    if d.nonmanifold_edges:
+        # Two corners of a solid may touch along an edge. The solid is still closed.
+        (r.warnings if s is not None else r.problems).append("%d edges are shared by more than two faces" % d.nonmanifold_edges)
+    if d.flipped_edges:
+        r.problems.append("%d edges with inconsistent direction" % d.flipped_edges)
+    if s is None and not r.problems:
+        r.problems.append("not a closed solid")
+    if s is not None and s.volume() <= 0:
+        r.problems.append("inside out or without volume")
+    if d.self_intersections:
+        r.warnings.append("%d triangle pairs cross each other" % d.self_intersections)
+    if d.self_intersections is None:
+        r.warnings.append("self-intersections were not checked (large mesh)")
+    tiny = int((np.asarray(pieces) < 0.5).sum())
+    if tiny:
+        r.warnings.append("%d loose pieces are smaller than 0.5 mm³" % tiny)
+    return r
+
+
+def sample(v, f, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
+    a = face_areas(v, f)
+    i = rng.choice(len(f), n, p=a / a.sum())
+    r = rng.random((n, 2))
+    r[r.sum(1) > 1] = 1 - r[r.sum(1) > 1]
+    t = v[f[i]]
+    return t[:, 0] + r[:, :1] * (t[:, 1] - t[:, 0]) + r[:, 1:] * (t[:, 2] - t[:, 0]), i
+
+
+def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Part], paint: Paint | None = None,
+                expected_colors: np.ndarray | None = None, samples: int = 200_000,
+                resolution: float = 0.35) -> SplitReport:
+    """Compare the parts with the original.
+
+    `solids` are the parts before clearance was opened. `expected_colors` gives
+    the color each paint face should end up in; by default its own.
+    """
+    r = SplitReport([])
+    for p in parts:
+        p.report = check_part(p.vertices, p.faces)
+        r.parts.append(p.report)
+        if not p.report.ok:
+            r.problems.append("%s: %s" % (p.name, ", ".join(p.report.problems)))
+    vol = original.volume()
+    r.original_volume = vol
+    r.parts_volume = sum(s.volume() for s in solids)
+    whole = m3.Manifold.batch_boolean(list(solids), m3.OpType.Add)
+    r.missing_volume = max((original - whole).volume(), 0.0)
+    r.extra_volume = max((whole - original).volume(), 0.0)
+    r.overlap_volume = max(r.parts_volume - whole.volume(), 0.0)
+    tol = max(1e-5 * vol, 1e-3)
+    for name in ("missing", "extra", "overlap"):
+        x = getattr(r, name + "_volume")
+        if x > tol:
+            r.problems.append("%s volume of %.4f mm³" % (name, x))
+    finished = 0.0
+    for p in parts:
+        s = from_arrays(p.vertices, p.faces)
+        finished += s.volume() if s is not None else 0.0
+    r.clearance_volume = max(r.parts_volume - finished, 0.0)
+
+    rng = np.random.default_rng(1)
+    ov, of = to_arrays(original)
+    pts, _ = sample(ov, of, samples, rng)
+    arrays = [to_arrays(s) for s in solids]
+    off = np.cumsum([0] + [len(v) for v, _ in arrays])
+    allv = np.concatenate([v for v, _ in arrays])
+    allf = np.concatenate([f + o for (_, f), o in zip(arrays, off)])
+    r.surface_deviation = SurfaceIndex(allv, allf).largest_distance(pts)
+    if r.surface_deviation > 0.01:
+        r.problems.append("the outside moved by up to %.3f mm" % r.surface_deviation)
+
+    if paint is not None and len(solids) == len(parts):
+        want = paint.labels if expected_colors is None else expected_colors
+        q, qi = sample(paint.vertices, paint.faces, samples, rng)
+        # Step just under the surface, so that only the part that owns it is there.
+        n = np.cross(paint.vertices[paint.faces[:, 1]] - paint.vertices[paint.faces[:, 0]],
+                     paint.vertices[paint.faces[:, 2]] - paint.vertices[paint.faces[:, 0]])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+        got = np.full(len(q), -1)
+        inner = q - n[qi] * 2e-3
+        for (v, f), p in zip(arrays, parts):
+            hit = SurfaceIndex(v, f).inside(inner)
+            if p.paint is None:
+                got[hit] = p.color
+            else:
+                _, fid, _ = SurfaceIndex(p.paint.vertices, p.paint.faces).closest(q[hit])
+                got[hit] = p.paint.labels[fid]
+        known = got >= 0
+        wrong = known & (got != want[qi])
+        r.color_area_error = float(wrong.sum() / max(known.sum(), 1))
+        ids, info = regions(Paint(paint.vertices, paint.faces, want, paint.parent))
+        there = np.bincount(ids[qi[known]], minlength=len(info))
+        gone = np.bincount(ids[qi[wrong]], minlength=len(info))
+        for k in np.flatnonzero((there >= 4) & (gone > 0.75 * there)):
+            if info[k]["area"] > 0.2:
+                r.lost.append((info[k]["label"], info[k]["area"], q[wrong & (ids[qi] == k)]))
+        r.lost.sort(key=lambda x: -x[1])
+        seg = boundary_segments(Paint(paint.vertices, paint.faces, want, paint.parent))
+        if wrong.any() and len(seg):
+            tri = np.arange(len(seg) * 2).reshape(-1, 2)
+            line = SurfaceIndex(seg.reshape(-1, 3), np.concatenate([tri, tri[:, 1:]], 1))
+            e = line.closest(q[wrong])[0]
+            r.color_border_error = float(np.percentile(e, 99))
+            r.color_border_max = float(e.max())
+            if r.color_border_max > resolution:
+                r.warnings.append("%.1f%% of the painted surface ended up in a part of another color, up to %.1f mm from "
+                                  "its border" % (100 * r.color_area_error, r.color_border_max))
+    return r

@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "threemfusion"
+version = "0.5.0"
+description = "3MFusion: split painted multicolor 3MF models into printable solid parts, and assemble models from separate parts."
+readme = "README.md"
+license = "LicenseRef-MIT-with-Commons-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.14",
+  "trimesh>=4.5",
+  "manifold3d>=3.1",
+  "numba>=0.61",
+  "open3d>=0.19",
+  "PySide6-Essentials>=6.8",
+  "vtk>=9.4",
+  "pyvista>=0.45",
+  "pyvistaqt>=0.11",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-qt", "pytest-xdist", "lib3mf", "pyinstaller", "pip-licenses"]
+
+[project.gui-scripts]
+3mfusion = "threemfusion.app.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+threemfusion = ["app/assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:faulthandler"
+pythonpath = ["src", "tests"]
+markers = ["gui: needs a display and OpenGL"]
