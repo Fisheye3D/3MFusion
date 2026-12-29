@@ -7,7 +7,7 @@ import manifold3d as m3
 import numpy as np
 
 from ..model import Paint, Part
-from .nearest import SurfaceIndex
+from .nearest import LineIndex, SurfaceIndex
 from .solid import Diagnosis, Shells, diagnose, from_arrays, to_arrays
 from .surface import boundary_segments, face_areas, regions
 
@@ -153,9 +153,7 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
         r.lost.sort(key=lambda x: -x[1])
         seg = boundary_segments(Paint(paint.vertices, paint.faces, want, paint.parent))
         if wrong.any() and len(seg):
-            tri = np.arange(len(seg) * 2).reshape(-1, 2)
-            line = SurfaceIndex(seg.reshape(-1, 3), np.concatenate([tri, tri[:, 1:]], 1))
-            e = line.closest(q[wrong])[0]
+            e = LineIndex(seg).closest(q[wrong])[0]
             r.color_border_error = float(np.percentile(e, 99))
             r.color_border_max = float(e.max())
             if r.color_border_max > resolution:

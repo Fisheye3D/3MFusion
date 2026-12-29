@@ -14,7 +14,7 @@ from scipy.sparse.linalg import splu
 from scipy.special import ndtr
 
 from ..model import Paint
-from .nearest import SurfaceIndex
+from .nearest import LineIndex, SurfaceIndex
 from .surface import boundary_segments, edge_table, face_areas, regions, split_edges
 
 
@@ -24,11 +24,6 @@ class SmoothResult:
     kept_regions: int = 0                   # small regions left as they were
     max_shift: float = 0.0                  # mm
     notes: list[str] = field(default_factory=list)
-
-
-def _segment_index(seg: np.ndarray) -> SurfaceIndex:
-    t = np.arange(len(seg) * 2).reshape(-1, 2)
-    return SurfaceIndex(seg.reshape(-1, 3), np.concatenate([t, t[:, 1:]], 1))
 
 
 def refine_near(paint: Paint, distance, band: float, length: float, limit: int = 3_000_000) -> Paint:
@@ -136,7 +131,7 @@ def smooth_borders(paint: Paint, strength: float, colors: set[int] | None = None
     seg = boundary_segments(paint)
     if len(seg) == 0:
         return SmoothResult(paint, notes=["This part has no color borders."])
-    before = _segment_index(seg)
+    before = LineIndex(seg)
     band = 3.5 * strength
     p = refine_near(paint, lambda q: before.closest(q)[0], band, max(strength * 0.6, 0.08))
     c = p.vertices[p.faces].mean(1)
@@ -165,12 +160,12 @@ def smooth_borders(paint: Paint, strength: float, colors: set[int] | None = None
         other = boundary_segments(Paint(p.vertices, p.faces, np.where(np.isin(p.labels, list(colors)), p.labels, -1), p.parent))
         if len(other) == 0:
             return SmoothResult(paint, notes=["The selected colors have no borders."])
-        locked |= _segment_index(other).closest(c)[0] > band
+        locked |= LineIndex(other).closest(c)[0] > band
         # Borders between two unselected colors stay put.
-        d_sel = _segment_index(other).closest(c)[0]
+        d_sel = LineIndex(other).closest(c)[0]
         rest = boundary_segments(Paint(p.vertices, p.faces, np.where(np.isin(p.labels, list(colors)), -1, p.labels), p.parent))
         if len(rest):
-            locked |= _segment_index(rest).closest(c)[0] < d_sel
+            locked |= LineIndex(rest).closest(c)[0] < d_sel
 
     fa = np.flatnonzero(active)
     used, inv = np.unique(p.faces[fa], return_inverse=True)
@@ -218,7 +213,7 @@ def brush(paint: Paint, path: np.ndarray, radius: float, label: int, only: int |
     `only` limits the change to one existing color. `normal` skips surfaces that
     face the other way, such as the back of a thin wall."""
     path = np.atleast_2d(np.asarray(path, float))
-    line = _segment_index(np.stack([path, np.concatenate([path[1:], path[-1:]])], 1))
+    line = LineIndex(np.stack([path, np.concatenate([path[1:], path[-1:]])], 1))
     dist = lambda q: line.closest(q)[0]
     p = refine_near(paint, dist, radius, max(radius / 5, 0.05))
     d = dist(p.vertices)

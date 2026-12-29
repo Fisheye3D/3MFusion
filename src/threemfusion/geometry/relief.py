@@ -263,7 +263,7 @@ class Workshop:
             rec.new_faces = _move(m, p[:: max(len(p) // 4000, 1)])
             rec.location = tuple(map(float, _move(m, p).mean(0)))
             t = SurfaceIndex(new.vertices, new.faces)
-            wall = np.array([t.cast(p[k:k + 1] - 1e-3 * n[k], -n[k])[0][0] for k in range(0, len(p), max(len(p) // 1500, 1))])
+            wall = t.cast(p - 1e-3 * n, -n)[0]         # every point: a few of them give another figure each time
             wall = wall[np.isfinite(wall)]
             rec.min_wall = float(np.percentile(wall, 1)) if len(wall) else None
         else:

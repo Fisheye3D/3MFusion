@@ -11,6 +11,7 @@ import sys
 import types
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 
 def _load():
@@ -170,6 +171,57 @@ class SurfaceIndex:
             fid[i:i + CHUNK] = r["primitive_ids"].numpy().astype(np.int64)
         fid[~np.isfinite(t)] = -1
         return t, fid
+
+
+class LineIndex:
+    """Distance to a set of line segments, in double precision.
+
+    Embree only knows triangles. Lines passed to it as flat triangles gave wrong
+    distances on ARM processors, so the nearest pieces of the lines are found with
+    a tree of their middles instead, and measured exactly."""
+
+    def __init__(self, segments: np.ndarray):
+        s = np.asarray(segments, float).reshape(-1, 2, 3)
+        self.a, self.d = s[:, 0], s[:, 1] - s[:, 0]
+        self.dd = np.maximum(np.einsum("ij,ij->i", self.d, self.d), 1e-300)
+        self.count = len(s)
+        if self.count == 0:
+            return
+        long = np.linalg.norm(self.d, axis=1)
+        size = max(float(np.median(long)), float(long.sum()) / (4 * self.count + 20_000), 1e-9)
+        k = np.maximum(np.ceil(long / size), 1).astype(np.int64)
+        self.own = np.repeat(np.arange(self.count), k)
+        at = (np.arange(len(self.own)) - np.repeat(np.cumsum(k) - k, k) + 0.5) / k[self.own]
+        self.half = float((long / k).max()) / 2
+        self.tree = cKDTree(self.a[self.own] + at[:, None] * self.d[self.own])
+
+    def closest(self, points: np.ndarray):
+        """(distance, segment index, closest point - query point)."""
+        p = np.asarray(points, float).reshape(-1, 3)
+        n = len(p)
+        dist, sid, vec = np.full(n, 1e9), np.zeros(n, np.int64), np.zeros((n, 3))
+        if self.count == 0 or n == 0:
+            return dist, sid, vec
+        todo, k = np.arange(n), 8
+        while len(todo):
+            k = min(k, self.tree.n)
+            again = []
+            for i in range(0, len(todo), max(4_000_000 // k, 1)):
+                j = todo[i:i + max(4_000_000 // k, 1)]
+                far, near = self.tree.query(p[j], k=np.arange(1, k + 1), workers=-1)
+                own = self.own[near]
+                q = p[j][:, None] - self.a[own]
+                t = np.clip(np.einsum("ijk,ijk->ij", q, self.d[own]) / self.dd[own], 0, 1)
+                w = t[..., None] * self.d[own] - q
+                e = np.einsum("ijk,ijk->ij", w, w)
+                b = e.argmin(1)
+                r = np.arange(len(j))
+                dist[j], sid[j], vec[j] = np.sqrt(e[r, b]), own[r, b], w[r, b]
+                again.append(j[far[:, -1] - self.half < dist[j]])      # a piece not looked at could still be closer
+            if k == self.tree.n or k >= 512:                           # then the rest is as good as equally far
+                break
+            todo, k = np.concatenate(again), k * 4
+        return dist, sid, vec
 
 
 def _closest_on_triangles(p, tri):

@@ -1,4 +1,5 @@
 """The check that every packaged build has to pass."""
+import pytest
 from threemfusion.selftest import run
 
 
@@ -10,6 +11,7 @@ def test_self_test_splits_and_reassembles(tmp_path):
     assert "reassembly: " in text and "0 collisions, 1 free way in" in text
 
 
+@pytest.mark.gui
 def test_window_test_of_the_packaged_app(qtbot, tmp_path, monkeypatch):
     """The packaged app presses its own buttons. Here the same runs from the sources."""
     from assembly_models import pegged, scatter

@@ -10,6 +10,7 @@ from threemfusion.app import assembly_ops as ao
 from threemfusion.geometry import assemble as asm
 from threemfusion.geometry.insertion import Paths, plan
 from threemfusion.geometry.solid import make_solid
+from threemfusion.geometry.relief import MIN_WALL
 from threemfusion.io.project import load_project, save_project
 from threemfusion.io.read_mesh import read_any
 from threemfusion.io.write import write_3mf
@@ -300,7 +301,7 @@ def test_hidden_relief_frees_a_hook_without_a_visible_change(tmp_path):
     assert not c.plan.steps[0].free
     o = ao.make_room(parts, [1], "relief", 0.15, 0.15, c, *quiet)
     rec = [r for r in o.records if r.accepted]
-    assert rec and all(r.path_free and r.outside_same and r.min_wall > 0.8 for r in rec)
+    assert rec and all(r.path_free and r.outside_same and r.min_wall > MIN_WALL / 2 for r in rec)       # thinner is refused
     assert abs(sum(volume(p) for p in parts) - sum(volume(p) for p in o.parts) - sum(r.removed for r in rec)) < 1e-3
     assert all(r.removed > 0 and len(r.location) == 3 for r in rec)
     assert ao.check(o.parts, [0, 1], *quiet).plan.steps[0].free
