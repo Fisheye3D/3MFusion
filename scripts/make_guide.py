@@ -50,7 +50,7 @@ chapter("Install, start, update and remove")
 h("What you need")
 p("A 64-bit PC with Windows 10 or 11 and a graphics driver with OpenGL 3.2 or newer. You do not need Python, an account or an internet connection. So far the app has been tested on one Windows 11 computer. Builds for macOS and Linux have not been tested.")
 h("Install it")
-steps("Double-click <b>3MFusion-0.5.0-windows-x64-setup.exe</b>.",
+steps("Double-click <b>3MFusion_Windows_Installer_V0.5.0-beta_x64.exe</b>.",
       "The installer has no paid signature, so Windows may show \"Windows protected your PC\". If you got the file from someone you trust, press <b>More info</b>, then <b>Run anyway</b>.",
       "Choose whether to install it only for you, which needs no administrator rights, or for everyone on the PC.",
       "Accept the license, and choose the folder or leave the suggested one.",

@@ -15,15 +15,19 @@ Get the file for your system from the [releases page](https://github.com/Fisheye
 
 | System | File | How far it is tested |
 | --- | --- | --- |
-| Windows 10 or 11, 64-bit | `3MFusion-0.5.0-windows-x64-setup.exe` | Used and tested on one Windows 11 PC |
-| macOS 14 or newer, Apple silicon | `3MFusion-0.5.0-macos-arm64.dmg` | Built by GitHub. **Never tried on a real Mac** |
-| Linux, 64-bit, Ubuntu 22.04 or later | `3MFusion-0.5.0-linux-x86_64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
+| Windows 10 or 11, 64-bit | `3MFusion_Windows_Installer_V0.5.0-beta_x64.exe` | Used and tested on one Windows 11 PC |
+| Mac with Apple silicon (M1 or newer), macOS 14 or newer | `3MFusion_Mac_V0.5.0-beta_AppleSilicon.dmg` | Built by GitHub. **Never tried on a real Mac** |
+| Mac with Intel chip, macOS 14 or newer | `3MFusion_Mac_V0.5.0-beta_Intel.dmg` | Built by GitHub with older versions of three libraries. **Never tried on a real Mac** |
+| Linux, 64-bit Intel or AMD, Ubuntu 22.04 or later | `3MFusion_Linux_V0.5.0-beta_x86_64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
+| Linux, 64-bit ARM, Ubuntu 24.04 or later | `3MFusion_Linux_V0.5.0-beta_aarch64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
+
+`SHA256SUMS.txt` holds the checksums of all files.
 
 None of the files is signed, so your system will warn you the first time.
 
 - **Windows:** press **More info**, then **Run anyway**.
 - **macOS:** open the disk image and drag 3MFusion to Applications. If macOS refuses to start it, open **System Settings**, then **Privacy & Security**, and press **Open Anyway**.
-- **Linux:** make the file executable with `chmod +x 3MFusion-*.AppImage`, then start it.
+- **Linux:** make the file executable with `chmod +x 3MFusion_Linux*.AppImage`, then start it.
 
 ## Help test it
 
@@ -58,7 +62,7 @@ A 64-bit PC with Windows 10 or 11 and a graphics driver with OpenGL 3.2 or newer
 
 #### Install it
 
-1. Double-click **3MFusion-0.5.0-windows-x64-setup.exe**.
+1. Double-click **3MFusion_Windows_Installer_V0.5.0-beta_x64.exe**.
 2. The installer has no paid signature, so Windows may show "Windows protected your PC". If you got the file from someone you trust, press **More info**, then **Run anyway**.
 3. Choose whether to install it only for you, which needs no administrator rights, or for everyone on the PC.
 4. Accept the license, and choose the folder or leave the suggested one.

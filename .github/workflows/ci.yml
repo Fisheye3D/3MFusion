@@ -9,22 +9,30 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: windows-2022, name: windows-x64}
-          - {os: macos-15, name: macos-arm64}
-          - {os: ubuntu-22.04, name: linux-x64}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+        task: [test, package]
+        system:
+          - {os: windows-2022, name: windows-x64, python: "3.13", lock: requirements.lock}
+          - {os: macos-15, name: mac-apple-silicon, python: "3.13", lock: requirements.lock}
+          - {os: macos-15-intel, name: mac-intel, python: "3.12", lock: requirements-intel-mac.lock}
+          - {os: ubuntu-22.04, name: linux-x86_64, python: "3.13", lock: requirements.lock}
+          - {os: ubuntu-24.04-arm, name: linux-aarch64, python: "3.13", lock: requirements.lock}
+    name: ${{ matrix.task }} ${{ matrix.system.name }}
+    runs-on: ${{ matrix.system.os }}
+    timeout-minutes: 120
     defaults: {run: {shell: bash}}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
-        with: {python-version: "3.13", cache: pip, cache-dependency-path: requirements.lock}
+        with: {python-version: "${{ matrix.system.python }}", cache: pip, cache-dependency-path: "${{ matrix.system.lock }}"}
       - name: Linux system libraries
         if: runner.os == 'Linux'
         run: |
@@ -33,18 +41,21 @@ jobs:
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - name: Install
         run: |
-          python -m pip install --no-deps -r requirements.lock
+          python -m pip install --no-deps -r ${{ matrix.system.lock }}
           python -m pip install --no-deps --no-build-isolation -e .
       - name: Geometry and file tests
+        if: matrix.task == 'test'
         run: python -m pytest -q -n auto -m "not gui"
       - name: Interface tests
-        if: runner.os == 'Linux'          # the other hosted runners have no usable OpenGL
+        if: matrix.task == 'test' && runner.os == 'Linux'          # the other hosted runners have no usable OpenGL
         run: xvfb-run -a python -m pytest -q -m gui
       - name: Package
+        if: matrix.task == 'package'
         run: |
           python scripts/make_notices.py
           python -m PyInstaller packaging/3mfusion.spec --noconfirm
       - name: Check the package
+        if: matrix.task == 'package'
         run: |
           case "$RUNNER_OS" in
             Windows) app=dist/3MFusion/3MFusion.exe ;;
@@ -54,19 +65,20 @@ jobs:
           "$app" --self-test self-test.txt || { cat self-test.txt; exit 1; }
           cat self-test.txt
       - name: Windows installer
-        if: runner.os == 'Windows'
+        if: matrix.task == 'package' && runner.os == 'Windows'
         run: |
           choco install innosetup -y --no-progress
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" packaging/windows.iss
       - name: macOS disk image
-        if: runner.os == 'macOS'
+        if: matrix.task == 'package' && runner.os == 'macOS'
         run: bash packaging/make_dmg.sh
       - name: Linux AppImage
-        if: runner.os == 'Linux'
+        if: matrix.task == 'package' && runner.os == 'Linux'
         run: bash packaging/make_appimage.sh
       - uses: actions/upload-artifact@v7
+        if: matrix.task == 'package'
         with:
-          name: 3MFusion-${{ matrix.name }}
+          name: 3MFusion-${{ matrix.system.name }}
           path: release/*
           if-no-files-found: error
 
@@ -79,5 +91,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: {path: release, merge-multiple: true}
+      - name: Checksums
+        run: cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with: {prerelease: true, name: "3MFusion 0.5.0 beta", body_path: .github/RELEASE.md, files: "release/*", fail_on_unmatched_files: true}

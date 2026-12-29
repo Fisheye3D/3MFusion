@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(python -c "import threemfusion; print(threemfusion.__version__)")
+arch=$(uname -m)
 dir=build/3MFusion.AppDir
 rm -rf "$dir"; mkdir -p "$dir/usr/bin" release
 cp -r dist/3MFusion/. "$dir/usr/bin/"
@@ -11,7 +12,7 @@ printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/3MFusion" "$@"
 chmod +x "$dir/AppRun"
 tool=${APPIMAGETOOL:-build/appimagetool}
 if [ ! -x "$tool" ]; then
-  curl -fL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+  curl -fL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage
   chmod +x "$tool"
 fi
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" "$dir" "release/3MFusion-$version-linux-x86_64.AppImage"
+ARCH=$arch APPIMAGE_EXTRACT_AND_RUN=1 "$tool" "$dir" "release/3MFusion_Linux_V$version-beta_$arch.AppImage"

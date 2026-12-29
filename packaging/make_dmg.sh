@@ -11,7 +11,8 @@ fi
 stage=$(mktemp -d)
 cp -R "$app" "$stage/"; ln -s /Applications "$stage/Applications"
 mkdir -p release
-dmg="release/3MFusion-$version-macos-$(uname -m).dmg"
+[ "$(uname -m)" = arm64 ] && chip=AppleSilicon || chip=Intel
+dmg="release/3MFusion_Mac_V$version-beta_$chip.dmg"
 hdiutil create -volname 3MFusion -srcfolder "$stage" -ov -format UDZO "$dmg"
 if [ -n "${NOTARY_PROFILE:-}" ]; then
   xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait

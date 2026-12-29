@@ -3,7 +3,6 @@ import json
 import zipfile
 from pathlib import Path
 
-import lib3mf
 import numpy as np
 import pytest
 import trimesh
@@ -151,6 +150,7 @@ def test_export_passes_lib3mf_strict_reading(tmp_path, assembled):
     b.color = 2
     f = tmp_path / "s.3mf"
     write_3mf([a, b], PALETTE, f, assembled=assembled)
+    lib3mf = pytest.importorskip("lib3mf")          # it has no build for Linux on ARM
     m = lib3mf.get_wrapper().CreateModel()
     r = m.QueryReader("3mf")
     r.SetStrictModeActive(True)

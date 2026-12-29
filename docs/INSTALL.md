@@ -5,8 +5,8 @@
 | System | Needs |
 | --- | --- |
 | Windows | 10 or 11, 64-bit Intel or AMD |
-| macOS | 14 or newer, Apple silicon. Intel Macs are not supported because Open3D has no build for them. |
-| Linux | 64-bit Intel or AMD, glibc 2.35 or newer (Ubuntu 22.04 and later) |
+| macOS | 14 or newer. Apple silicon, or Intel with older versions of Open3D, Numba and NumPy (`requirements-intel-mac.lock`, Python 3.12), because the current ones have no build for Intel Macs. |
+| Linux | 64-bit Intel or AMD with glibc 2.35 or newer (Ubuntu 22.04 and later), or 64-bit ARM with glibc 2.39 or newer (Ubuntu 24.04 and later) |
 
 A graphics driver with OpenGL 3.2 or newer is needed for the 3D view.
 
@@ -45,7 +45,7 @@ That splits a painted sample, checks the parts, exports and reopens them, and en
 | macOS | `bash packaging/make_dmg.sh` | Xcode command line tools |
 | Linux | `bash packaging/make_appimage.sh` | downloads `appimagetool`, or set `APPIMAGETOOL` |
 
-Installers are written to `release/`. The GitHub Actions workflow does all of this on each system, and a tag such as `v0.5.0-beta` publishes the three files as a beta release.
+Installers are written to `release/`. The GitHub Actions workflow does all of this on each system, and a tag such as `v0.5.0-beta` publishes the files and their checksums as a beta release.
 
 ## Signing
 
