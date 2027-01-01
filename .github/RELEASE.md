@@ -11,7 +11,7 @@
 - **Options** tab: mouse, zoom, dark or light, processor and graphics card.
 - **Color Split AI Assist**, experimental and off at first. It looks for stray specks of color, and runs on your own computer without a download.
 
-After the first start the app prepares its calculations in the background. That takes about a minute and happens once. All changes are in the [change list](https://github.com/Fisheye3D/3MFusion/blob/main/CHANGELOG.md).
+The app prepares its calculations once, which takes about a minute. On Windows that happens in the background after the first start, on Mac and Linux when you first put a model together. All changes are in the [change list](https://github.com/Fisheye3D/3MFusion/blob/main/CHANGELOG.md).
 
 ## Download
 

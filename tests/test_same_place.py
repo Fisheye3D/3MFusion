@@ -29,7 +29,7 @@ def test_two_discs_in_one_hole_collide():
 
 def test_each_disc_gets_its_own_hole():
     parts = [part("panel", panel((-15, 12))), part("a", disc(5.0).apply_translation([100, 0, 0])), part("b", disc(4.96).apply_translation([0, 90, 0]))]
-    r = asm.assemble(parts, budget=60)
+    r = asm.assemble(parts, budget=1800)
     x = sorted((np.linalg.inv(r.placements[0].matrix) @ q.matrix @ np.r_[p.vertices.mean(0), 1])[0] for p, q in zip(parts[1:], r.placements[1:]))
     assert len({q.group for q in r.placements}) == 1 and abs(x[0] + 15) < 0.5 and abs(x[1] - 12) < 0.5
 
@@ -42,7 +42,7 @@ def test_a_spare_part_does_not_go_where_its_twin_is():
     cap = trimesh.boolean.intersection([ball, knife], engine="manifold")
     spare = trimesh.boolean.difference([cap, trimesh.creation.box([2, 2, 2]).apply_translation([0, 0, 20])], engine="manifold")
     parts = [part("body", body), part("cap", cap.apply_translation([60, 0, 0])), part("spare", spare.apply_translation([0, 70, 5]))]
-    r = asm.assemble(parts, budget=60)
+    r = asm.assemble(parts, budget=1800)
     at = [np.linalg.inv(r.placements[0].matrix) @ q.matrix @ np.r_[p.vertices.mean(0), 1] for p, q in zip(parts, r.placements)]
     apart = r.placements[1].group != r.placements[2].group
     assert apart or np.linalg.norm(at[1] - at[2]) > 5

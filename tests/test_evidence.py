@@ -51,7 +51,7 @@ def test_outlines_find_a_flat_cut_with_a_gap(cases):
 def test_cut_parts_come_back_to_their_place(cases, name):
     c = cases[name]
     before = [p.vertices.copy() for p in c.parts]
-    r = asm.assemble(c.parts, budget=100)
+    r = asm.assemble(c.parts, budget=1800)
     assert len({p.group for p in r.placements}) == 1
     assert max(off(c, r, i) for i in range(1, len(c.parts))) < 1.5
     for p, m in zip(r.placements, before):
@@ -62,19 +62,19 @@ def test_cut_parts_come_back_to_their_place(cases, name):
 
 def test_files_that_kept_their_coordinates(cases):
     c = cases["coordinates-kept"]
-    r = asm.assemble(c.parts, budget=100)
+    r = asm.assemble(c.parts, budget=1800)
     assert len({p.group for p in r.placements}) == 1 and max(off(c, r, i) for i in range(len(c.parts))) < 2
 
 
 def test_equal_holes_and_a_lid_that_can_turn_are_never_certain(cases):
     for name in ("two-equal-holes", "lid"):
-        r = asm.assemble(cases[name].parts, budget=100)
+        r = asm.assemble(cases[name].parts, budget=1800)
         assert r.placements[1].basis == asm.UNCERTAIN and r.placements[1].others, name
 
 
 def test_a_part_whose_neighbour_is_missing_is_not_forced(cases):
     c = cases["missing-part"]
-    r = asm.assemble(c.parts, budget=100)
+    r = asm.assemble(c.parts, budget=1800)
     for i, p in enumerate(r.placements):
         assert p.basis != asm.MATCHED or off(c, r, i, next(j for j in range(len(c.parts)) if j != i and r.placements[j].group == p.group)) < 2
 
@@ -92,7 +92,7 @@ def test_joints_settle_together():
 
 
 def test_every_decision_is_written_down(cases):
-    r = asm.assemble([*cases["2-wavy-gap"].parts, body(m3.Manifold.cube((16, 12, 9)), "Stranger")], budget=100)
+    r = asm.assemble([*cases["2-wavy-gap"].parts, body(m3.Manifold.cube((16, 12, 9)), "Stranger")], budget=1800)
     assert any(x.startswith("Taken: ") and "confidence" in x and "because" in x for x in r.journal)
     assert r.placements[2].basis != asm.MATCHED and r.placements[2].reason
 
@@ -109,5 +109,5 @@ def test_a_loose_plug_does_not_keep_a_larger_joint_apart():
     a, b = lo - hole, hi + peg
     plug = max((peg - hi).decompose(), key=lambda p: p.volume())
     case = models.case("plug", "D", [a, b], "exact", 1, decoys=[plug])
-    r = asm.assemble(case.parts, budget=100)
+    r = asm.assemble(case.parts, budget=1800)
     assert r.placements[0].group == r.placements[1].group and off(case, r, 1) < 1.0

@@ -6,6 +6,7 @@ on:
       name: {type: string, required: true}
       python: {type: string, required: true}
       lock: {type: string, required: true}
+      tag: {type: string, default: ''}          # add the file to this release, although no tag was pushed
 
 jobs:
   build:
@@ -86,12 +87,12 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     needs: build
     name: publish ${{ inputs.name }}
     runs-on: ubuntu-latest
     permissions: {contents: write}
-    env: {GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}"}
+    env: {GH_TOKEN: "${{ github.token }}", TAG: "${{ inputs.tag || github.ref_name }}"}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8

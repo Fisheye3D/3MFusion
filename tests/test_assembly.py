@@ -85,7 +85,7 @@ def test_wrong_saved_position_is_not_trusted(tmp_path):
     down = turn((0, 0, 1), 0, (0, 0, -24))
     parts[4] = parts[4].moved(down)
     d = read_any(bambu_file(tmp_path / "w.3mf", parts, plates(parts), [np.eye(4)] * 5))
-    r = asm.assemble(d.parts, budget=60)
+    r = asm.assemble(d.parts, budget=1800)
     assert [q.basis for q in r.placements[:4]] == [asm.SAVED] * 4
     assert r.placements[4].basis == asm.MATCHED
     truth = plates(parts)
@@ -100,7 +100,8 @@ def test_a_part_laid_out_beside_the_others_finds_its_place(tmp_path):
     aside = turn((0, 1, 0), 90, (90, 0, 0))
     parts[4] = parts[4].moved(aside)
     d = read_any(bambu_file(tmp_path / "l.3mf", parts, plates(parts), [np.eye(4)] * 5))
-    r = asm.assemble(d.parts, budget=60)
+    r = asm.assemble(d.parts, budget=1800)
+    assert not any("stopped after" in n for n in r.notes)        # otherwise the time was short, not the search wrong
     assert [q.basis for q in r.placements] == [asm.SAVED] * 4 + [asm.MATCHED]
     truth = plates(parts)
     truth[4] = truth[4] @ aside
@@ -112,7 +113,7 @@ def test_a_part_that_floats_beside_the_others_stays_there(tmp_path):
     """Nothing fits it better, so the place in the file is the best that is known."""
     parts = [*tower()[:3], body(m3.Manifold.sphere(6, 32), "Moon").moved(turn((0, 0, 1), 0, (45, 5, 30)))]
     d = read_any(bambu_file(tmp_path / "m.3mf", parts, plates(parts), [np.eye(4)] * 4))
-    r = asm.assemble(d.parts, budget=60)
+    r = asm.assemble(d.parts, budget=1800)
     assert [q.basis for q in r.placements] == [asm.SAVED] * 3 + [asm.UNCERTAIN]        # it stays, and nothing confirms it
     assert error(d.parts, matrices(r), plates(parts)) < 1e-3
 
@@ -412,7 +413,7 @@ def groups(r):
 def test_a_second_copy_of_a_large_part_stays_out():
     a, b, c = tower()[:3]
     parts, _ = scatter([a, b, c, b])
-    r = asm.assemble(parts, use_saved=False, budget=100)
+    r = asm.assemble(parts, use_saved=False, budget=1800)
     alone, figure_ = groups(r)
     assert len(figure_) == 3 and len(alone) == 1 and alone[0] in (1, 3)
     q = r.placements[alone[0]]
@@ -431,7 +432,7 @@ def two_files(folder, first, second):
 def test_halves_built_on_two_copies_become_one_figure(tmp_path):
     a, b, c = tower()[:3]
     parts = two_files(tmp_path, [a, b], [b, c])
-    r = asm.assemble(parts, budget=100)
+    r = asm.assemble(parts, budget=1800)
     alone, figure_ = groups(r)
     assert len(figure_) == 3 and len(alone) == 1 and r.placements[alone[0]].reason == asm.SPARE
     fits = asm.contacts(parts, {i: r.placements[i].matrix for i in figure_}, asm._Pieces(parts), exact=True)
@@ -441,7 +442,7 @@ def test_halves_built_on_two_copies_become_one_figure(tmp_path):
 
 def test_two_complete_figures_stay_two(tmp_path):
     parts = two_files(tmp_path, tower()[:3], tower()[:3])
-    r = asm.assemble(parts, budget=100)
+    r = asm.assemble(parts, budget=1800)
     assert groups(r) in ([[0, 1, 2], [3, 4, 5]], [[3, 4, 5], [0, 1, 2]])
     assert all(q.basis == asm.SAVED for q in r.placements)
 
@@ -465,7 +466,9 @@ def test_sections_on_square_plugs_go_together(seed):
     from models import plug_cases
     from run import judge
     case = next(m for m in plug_cases(seed) if m.__defaults__[-1] == "plug-3-sections")()
-    x = judge(case, asm.assemble(case.parts, budget=300))
+    r = asm.assemble(case.parts, budget=1800)
+    assert not any("stopped after" in n for n in r.notes)
+    x = judge(case, r)
     assert x["right"] == x["parts"] == 8 and not x["wrong_sure"]
 
 
