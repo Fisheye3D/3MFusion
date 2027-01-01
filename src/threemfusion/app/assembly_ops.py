@@ -24,7 +24,7 @@ def _note(q: Part, name_of, basis=None) -> dict:
     """What a part remembers about how it got its place. Plain data, because projects save it."""
     return {"status": q.basis, "basis": basis or asm.WORDS[q.basis], "confidence": round(float(q.confidence), 3), "reason": q.reason,
             "neighbors": [name_of(k) for k in q.partners], "faces": list(q.faces), "evidence": list(dict.fromkeys(q.evidence)), "area": round(q.area, 2), "overlap": round(q.overlap, 3),
-            "gap": round(q.gap, 3), "others": [[m.ravel().tolist(), round(float(c), 3)] for m, c in q.others], "group": int(q.group)}
+            "gap": round(q.gap, 3), "others": [[m.ravel().tolist(), round(float(c), 3)] for m, c in q.others], "group": int(q.group), "extra": q.extra, **({"version": True} if q.version else {})}
 
 
 def auto_assemble(parts, rows, use_saved, every, budget, progress, cancelled) -> Outcome:
@@ -36,17 +36,26 @@ def auto_assemble(parts, rows, use_saved, every, budget, progress, cancelled) ->
         q.report = parts[i].report
         q.metadata = {**parts[i].metadata, "placement": _note(r.placements[i], lambda k: parts[k].name)}
         out[i] = q
+    every_row, rows = rows, [i for i in rows if not r.placements[i].version] or rows       # other versions are not missing parts
     b = [r.placements[i].basis for i in rows]
     placed = sum(x in (asm.SAVED, asm.CONNECTOR, asm.MATCHED, asm.KEPT) for x in b)
     main = max({r.placements[i].group for i in rows}, key=lambda g: sum(r.placements[i].group == g for i in rows))
     n = sum(r.placements[i].group == main for i in rows)
+    extra = [i for i in rows if r.placements[i].extra]
     notes = ["%d of %d parts have a certain place, %d are a best guess, %d have no place yet." % (
-        placed, len(rows), b.count(asm.UNCERTAIN), b.count(asm.UNPLACED))]
+        placed, len(rows), b.count(asm.UNCERTAIN), b.count(asm.UNPLACED) - len(extra))]
+    if extra:
+        notes.append("%d %s. Nothing was removed." % (len(extra), "part is a possible extra" if len(extra) == 1 else "parts are possible extras"))
     if n < len(rows):
         notes.append("The largest assembly holds %d parts. The others stand beside it." % n)
+    if len(rows) < len(every_row):
+        k = len(every_row) - len(rows)
+        notes.append("%d %s another version of the others and %s not used. Nothing was removed." % ((k, "part is", "was") if k == 1 else (k, "parts are", "were")))
     for i in rows:
         q = r.placements[i]
-        if q.basis in (asm.UNCERTAIN, asm.UNPLACED):
+        if q.extra:
+            notes.append("%s: possible extra, because %s." % (parts[i].name, q.extra))
+        elif q.basis in (asm.UNCERTAIN, asm.UNPLACED):
             notes.append("%s: %s, because %s." % (parts[i].name, asm.WORDS[q.basis].lower(), q.reason or "nothing better was found"))
     o = Outcome(out, "Automatic assembly", notes=notes + r.notes, details={"use_saved": use_saved, "every_rotation": every, "journal": r.journal})
     o.focus = [i for i in rows if r.placements[i].basis in (asm.UNCERTAIN, asm.UNPLACED)]
@@ -74,7 +83,7 @@ def _spread(parts, rows, r) -> dict:
         groups.setdefault(r.placements[i].group, []).append(i)
     motions = {i: r.placements[i].matrix for i in rows}
     taken = [parts[i].bounds() for i in range(len(parts)) if i not in motions]
-    for g in sorted(groups.values(), key=lambda g: -sum(np.prod(np.ptp(parts[i].bounds(), 0)) for i in g)):
+    for g in sorted(groups.values(), key=lambda g: (r.placements[g[0]].version, -sum(np.prod(np.ptp(parts[i].bounds(), 0)) for i in g))):
         b = np.array([asm._box(parts[i].bounds(), motions[i]) for i in g])
         lo, hi = b[:, 0].min(0), b[:, 1].max(0)
         if any((lo < t[1] + 1).all() and (hi > t[0] - 1).all() for t in taken):
@@ -168,11 +177,13 @@ def open_ends(parts) -> dict | None:
     notes = [p.metadata.get("placement") or {} for p in parts]
     if not any(notes):
         return None
-    out = {"guess": sum(n.get("status") == asm.UNCERTAIN for n in notes), "unplaced": sum(n.get("status") == asm.UNPLACED for n in notes),
+    out = {"guess": sum(n.get("status") == asm.UNCERTAIN for n in notes), "unplaced": sum(n.get("status") == asm.UNPLACED and not n.get("extra") for n in notes),
+           "extra": sum(bool(n.get("extra")) and not n.get("version") and n.get("status") == asm.UNPLACED for n in notes),
+           "version": sum(bool(n.get("version")) and n.get("status") == asm.UNPLACED for n in notes),
            "choice": sum(n.get("status") == asm.UNCERTAIN and bool(n.get("others")) for n in notes)}
     alone = {n.get("group") for n in notes if n and n.get("status") != asm.UNPLACED}
     out["separate"] = max(len(alone) - 1, 0)
-    return out if out["guess"] or out["unplaced"] or out["separate"] else None
+    return out if out["guess"] or out["unplaced"] or out["extra"] or out["version"] or out["separate"] else None
 
 
 def best_picture(parts, palette, items, progress, cancelled):
@@ -277,10 +288,12 @@ class Check:
     def text(self) -> str:
         n = lambda i: self.names[i]
         st = [p.get("status") for p in self.placements]
+        more = sum(bool(p.get("extra")) and not p.get("version") and p.get("status") == asm.UNPLACED for p in self.placements)
+        other = sum(bool(p.get("version")) and p.get("status") == asm.UNPLACED for p in self.placements)
         sure = sum(s in (asm.SAVED, asm.CONNECTOR, asm.MATCHED, asm.KEPT) for s in st)
         t = ["Parts: %d" % len(self.rows),
-             "Placed with certainty: %d, best guess: %d, no place found: %d, placed by hand or as imported: %d" % (
-                 sure, st.count(asm.UNCERTAIN), st.count(asm.UNPLACED), sum(s is None or s == "manual" for s in st)),
+             "Placed with certainty: %d, best guess: %d, no place found: %d, possible extras: %d, another version: %d, placed by hand or as imported: %d" % (
+                 sure, st.count(asm.UNCERTAIN), st.count(asm.UNPLACED) - more - other, more, other, sum(s is None or s == "manual" for s in st)),
              "Separate assemblies: %d" % len(self.groups),
              "Mating surfaces: %d pairs, %.0f mm²" % (sum(f.area > 1 for f in self.contacts.values()), sum(f.area for f in self.contacts.values())),
              "Collisions: %d" % len(self.collisions)]

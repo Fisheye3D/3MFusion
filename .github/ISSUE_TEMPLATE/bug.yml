@@ -8,7 +8,7 @@ body:
     validations: {required: true}
   - type: input
     id: details
-    attributes: {label: Version of 3MFusion and of your system, placeholder: "0.5.0 beta, macOS 15.6 on an M2"}
+    attributes: {label: Version of 3MFusion and of your system, placeholder: "0.6.0 beta, macOS 15.6 on an M2"}
     validations: {required: true}
   - type: textarea
     id: what

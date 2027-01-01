@@ -214,3 +214,18 @@ def test_negative_part_is_cut_out_and_paint_stays(tmp_path):
     assert any("keyhole" in n.message and n.level == "info" for n in d.diagnostics)
     # The green half loses the 4 x 4 mm opening. The new walls and floor get the part's own color.
     assert color_areas(d) == pytest.approx({"#FF0000": 1200 + 4 * 4 * 3 + 16, "#00FF00": 1200 - 16})
+
+
+def test_an_stl_keeps_touching_sheets_apart():
+    """Two closed blocks that share an edge only: read back by place, every edge must still have two triangles."""
+    import trimesh as tm
+    from threemfusion.io.write import stl_bytes
+    a, b = tm.creation.box((10, 10, 10)), tm.creation.box((10, 10, 10)).apply_translation((10, 10, 0))
+    v, f = np.concatenate([a.vertices, b.vertices]) + 100, np.concatenate([a.faces, b.faces + len(a.vertices)])
+    data = stl_bytes(v, f)
+    t = np.frombuffer(data, np.dtype([("n", "<3f4"), ("v", "<9f4"), ("a", "<u2")]), len(f), 84)["v"].reshape(-1, 3)
+    _, i = np.unique(t, axis=0, return_inverse=True)
+    i = i.ravel().reshape(-1, 3)
+    edges = np.sort(np.concatenate([i[:, [0, 1]], i[:, [1, 2]], i[:, [2, 0]]]), 1)
+    assert (np.unique(edges, axis=0, return_counts=True)[1] == 2).all()
+    assert np.abs(t - v[f].reshape(-1, 3)).max() < 1e-4

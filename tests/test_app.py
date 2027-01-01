@@ -20,10 +20,12 @@ pytestmark = pytest.mark.gui
 def win(qtbot, tmp_path, monkeypatch):
     from threemfusion.app.main_window import MainWindow
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes if len(a) < 4 else QMessageBox.Discard)
+    shown = QMessageBox.show
+    monkeypatch.setattr(QMessageBox, "show", lambda b: (b.setAttribute(Qt.WA_DontShowOnScreen), shown(b))[1])     # nor its messages
     w = MainWindow(QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat), recover=False)
     w.autosave_path = tmp_path / "recovery.3mfusion"
     w.setAttribute(Qt.WA_ShowWithoutActivating)
-    w.move(-4000, 0)                    # out of the way of whoever uses this computer
+    w.move(-12000, 0)                    # out of the way of whoever uses this computer
     w.show()
     qtbot.wait(100)
     yield w

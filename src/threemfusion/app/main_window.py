@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,7 +24,8 @@ from ..geometry.partition import QUALITY, SplitSettings, Strategy
 from ..io.write import lost_metadata, write_3mf, write_each, write_zip
 from ..model import Color, Part
 from . import operations as ops
-from .assemble_panel import AssemblePanel, fit_text, fit_tip
+from .options_panel import OptionsPanel, read
+from .assemble_panel import AssemblePanel, fit_text, fit_tip, open_directions
 from .jobs import Jobs
 from .picture_view import PictureView
 from .session import Session
@@ -37,7 +39,7 @@ HOME = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parents[3
 MODELS = "3D models (*.3mf *.stl *.obj)"
 PROJECT = "3MFusion project (*.3mfusion)"
 MAX_REGION_ROWS = 200
-WORKSPACES = ["Color Splitter", "Assemble", "Manual Cut", "Connectors", "Repair"]
+WORKSPACES = ["Color Splitter", "Assemble", "Manual Cut", "Connectors", "Repair", "Options"]
 
 
 class MainWindow(QMainWindow):
@@ -64,9 +66,9 @@ class MainWindow(QMainWindow):
         j.failed.connect(lambda m: self.say(m, "error"))
         j.cancelled.connect(lambda: self.say("Cancelled. Nothing was changed.", "warning"))
         self.autosave_path = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or ".") / "recovery.3mfusion"
-        self.autosave = QTimer(self, interval=120_000)
+        self.autosave = QTimer(self)
         self.autosave.timeout.connect(self.save_recovery)
-        self.autosave.start()
+        self.set_autosave(read(self.prefs, "autosave"))
         self.refresh()
         if recover and self.autosave_path.exists():
             QTimer.singleShot(200, self.offer_recovery)
@@ -119,6 +121,7 @@ class MainWindow(QMainWindow):
         self.a_theme = A("Switch between dark and light", self.toggle_theme)
         m.addAction(self.a_theme)
         m = self.menuBar().addMenu("Help")
+        m.addAction(A("How to place a part by hand (website)", open_directions))
         m.addAction(A("Third-party licences", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(HOME / "THIRD-PARTY-NOTICES.txt")))))
         m.addAction(A("About 3MFusion", self.about))
 
@@ -230,6 +233,8 @@ class MainWindow(QMainWindow):
         self.picture.changed.connect(self._picture_changed)
         for make in (self._splitter_panel, lambda: self.asm, self._cut_panel, self._pin_panel, self._repair_panel):
             self.tools.addWidget(make())
+        self.options = OptionsPanel(self)
+        self.tools.addWidget(self.options)
 
         # Bottom
         bottom = QWidget(objectName="panel")
@@ -318,6 +323,12 @@ class MainWindow(QMainWindow):
         self.b_brush = button("Paint brush", self._toggle_brush, "Drag on the model to repaint the surface in the selected color.", checkable=True)
         self.brush_size = number(1.5, 0.1, 50, 0.25, tip="Brush radius")
         p.add(row(self.b_brush, self.brush_size))
+        self.b_stray = button("Find stray spots with AI", self.run_stray, "For models whose paint was made from a picture. A small AI on this computer looks for specks that "
+                              "nobody painted,\nand tells them from real details such as the light spot in an eye. You see its proposal first, and nothing "
+                              "changes until you keep it.\nSelect colors on the left to look at those only.")
+        self.stray_level = choice([("Careful", "careful"), ("Normal", "normal")], "Careful: only what is almost surely stray.\nNormal: finds more, and now and then takes a real detail along.")
+        self.stray_row = row(self.b_stray, self.stray_level)
+        p.add(self.stray_row)
         p.section("Pick an area by its shape")
         self.b_fill = button("Smart fill", self._toggle_fill, "Click on the model. The selection spreads over the surface until it meets a crease "
                              "sharper than the angle.\nCtrl and click adds another area, or takes one away again.", checkable=True)
@@ -359,6 +370,9 @@ class MainWindow(QMainWindow):
         self.s_quality = p.field("Quality", choice([("Draft, fastest", "draft"), ("Standard", "standard"), ("Fine, slowest", "fine")],
                                                    "Sampling step of the cut faces: 0.6, 0.35 or 0.2 mm. The outside of the model always keeps its exact shape."))
         self.s_quality.setCurrentIndex(1)
+        self.s_small = p.field("Smallest detail", number(0.0, 0, 5, 0.1, tip="0 keeps every painted detail, however small. That is the normal setting.\n"
+                                                         "With 0.4, painted areas that are nowhere as wide as 0.4 mm take the color around them.\n"
+                                                         "The messages list how many areas of which color that changes. The model in your project keeps its paint."))
         self.s_region = QCheckBox("Make every region its own part")
         self.s_region.setToolTip("Otherwise all regions of one color form one part.")
         self.s_only = QCheckBox("Split off only what is selected")
@@ -499,6 +513,8 @@ class MainWindow(QMainWindow):
             self.progress_text.setText(text)
 
     def _job_finished(self):
+        if time.monotonic() - self.jobs.began > 20 and read(self.prefs, "tell_done"):
+            QApplication.alert(self)            # does nothing when this window is the active one
         self.clock.stop()
         self.time_text.setText("")
         self.progress.setValue(0)
@@ -755,6 +771,10 @@ class MainWindow(QMainWindow):
     def set_workspace(self, i: int):
         self.ws_actions[i].setChecked(True)
         self.tools.setCurrentIndex(i)
+        if i == 5:
+            self.options.sync()
+            if self.pages.currentIndex() == 0:      # also reachable before anything is loaded
+                self.pages.setCurrentIndex(1)
         if i != 0:
             self.b_brush.setChecked(False)
             self.b_fill.setChecked(False)
@@ -774,11 +794,16 @@ class MainWindow(QMainWindow):
         self.s_depth.setEnabled(s is not Strategy.THROUGH)
         self.s_dir.setEnabled(s is Strategy.DIRECTED)
 
+    def run_stray(self):
+        parts, rows, pal = self.session.doc.parts, self.rows(), list(self.session.doc.palette)
+        level, colors = self.stray_level.currentData(), self.selected_colors() or None
+        self.jobs.run("Looking for stray spots", lambda p, c: ops.stray_spots(parts, rows, pal, level, colors, p, c), self.start_preview)
+
     def _split_settings(self) -> SplitSettings:
         direction = self.s_dir.currentData()
         return SplitSettings(Strategy(self.s_method.currentData()), self.s_depth.value(),
                              tuple(direction) if direction is not None else tuple(self.view.view_direction()),
-                             self.s_region.isChecked(), QUALITY[self.s_quality.currentData()], self.s_gap.value())
+                             self.s_region.isChecked(), QUALITY[self.s_quality.currentData()], self.s_gap.value(), smallest=self.s_small.value())
 
     def run_split(self):
         st = self._split_settings()
@@ -1313,6 +1338,12 @@ class MainWindow(QMainWindow):
         if path:
             self._try(lambda: (write_zip(parts, self.session.doc.palette, path, kind), self._exported(path)))
 
+    def set_autosave(self, minutes: int):
+        """Save a recovery copy this often. 0: never."""
+        self.autosave.stop()
+        if minutes > 0:
+            self.autosave.start(min(int(minutes), 60) * 60_000)
+
     # Window ---------------------------------------------------------------
     def apply_theme(self, name):
         c = LIGHT if name == "light" else DARK
@@ -1323,6 +1354,7 @@ class MainWindow(QMainWindow):
 
     def toggle_theme(self):
         self.apply_theme("dark" if self.prefs.value("theme", "dark") == "light" else "light")
+        self.options.sync()
 
     def about(self):
         QMessageBox.about(self, "About 3MFusion", "<b>3MFusion %s</b><br>%s<br><br>Free to use and share, but not to sell (MIT license with the Commons Clause). It works on your "

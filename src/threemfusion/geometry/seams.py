@@ -12,8 +12,11 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from . import native
+
 SHARP = 32.0                # degrees between two triangles that make an edge
 STEP = 0.25                 # mm between the points of an outline
+ROW = 12                    # so many equal holes of one part are looked at
 REACHES = (2.0, 4.0, 8.0, 16.0)        # mm of outline to each side that make a key
 SPOTS = np.array([-1, -0.75, -0.5, -0.25, 0.25, 0.5, 0.75, 1])
 
@@ -192,8 +195,19 @@ def matches(a: Outlines, b: Outlines, keep: int = 12, size: float = 20.0, centre
         if not len(ia) or not len(ib):
             continue
         tol = (slack + 0.02 * reach) * np.sqrt(len(SPOTS))
-        d, j = cKDTree(ka).query(kb, min(8, len(ka)) if not isinstance(a, Row) else min(24, len(ka)), distance_upper_bound=tol, workers=-1)
+        tree, most = cKDTree(ka), min(8, len(ka)) if not isinstance(a, Row) else min(24, len(ka))
+        d, j = tree.query(kb, most, distance_upper_bound=tol)
         d, j = d.reshape(len(kb), -1), j.reshape(len(kb), -1)
+        # The rims of nine equal holes hold a thousand points that look the same. The nearest few would all be of one or two
+        # of them, so some are drawn from all.
+        full = np.flatnonzero(d[:, -1] < d[:, 0] + 0.3 * tol)
+        if len(full) and len(ka) > most:
+            full = full[:: max(len(full) // 2000, 1)]
+            dd, jj = tree.query(kb[full], min(1500, len(ka)), distance_upper_bound=tol)
+            ok = dd < dd[:, :1] + 0.3 * tol
+            pull = np.where(ok, np.random.default_rng(7).random(dd.shape), 2.0)
+            take = np.argpartition(pull, most - 1, axis=1)[:, :most]
+            d[full], j[full] = np.take_along_axis(dd, take, 1), np.take_along_axis(jj, take, 1)
         i, k = np.nonzero(np.isfinite(d))
         j = j[i, k]
         r = a.frame[ia[j]] * np.array([1, -1, -1.0]) @ np.swapaxes(b.frame[ib[i]], 1, 2)
@@ -242,17 +256,24 @@ def matches(a: Outlines, b: Outlines, keep: int = 12, size: float = 20.0, centre
     if part is None:
         order = order[:int(1.5 * keep)]
     else:                                       # the best of all, and the best few on every part
-        ids, seen, few = part(m), {}, []
+        ids, seen, spots, few = part(m), {}, {}, []
         same = np.concatenate([m[:, :3, :3].reshape(-1, 9) * 0.5 * size, m[:, :3, :3] @ centre + m[:, :3, 3]], 1)
         for n, k in enumerate(order):
             mine = seen.setdefault(int(ids[k]), [])
-            if on[k] <= 0 or n >= keep and len(mine) >= 4 or any(np.abs(same[k] - same[q]).max() < 0.5 for q in mine):
+            if on[k] <= 0 or any(np.abs(same[k] - same[q]).max() < 0.5 for q in mine):
                 continue
+            known = spots.setdefault(int(ids[k]), [])
+            new = not any(np.abs(same[k, 9:] - q).max() < 1 for q in known)
+            if n >= keep and len(mine) >= 4 and (not new or len(known) >= ROW or on[k] < 0.6 * on[mine[0]]):
+                continue                        # only another hole of a row of equal ones is still worth a look
+            if new:
+                known.append(same[k, 9:])
             mine.append(k)
             few.append(k)
         order = few
-    for k in order:
-        q, length = _follow(a, b, m[k], ta)
+    if not hasattr(a, "tree"):
+        a.tree = _tree(a)
+    for q, length in native.shared(lambda k: _follow(a.tree, b, m[k]), list(order)):
         if length > 2:
             out.append((q, length))
     out.sort(key=lambda q: -q[1])
@@ -260,44 +281,40 @@ def matches(a: Outlines, b: Outlines, keep: int = 12, size: float = 20.0, centre
     for m, l in out:
         if not any(np.abs((m - q)[:3, :3]).max() * size + np.linalg.norm((m - q)[:3, :3] @ centre + (m - q)[:3, 3]) < 0.8 for q, _ in new):
             new.append((m, l))
+    # A round plug fits a hole in every turn. One turn for each hole comes first, so that all of a row of holes are known.
+    spots: list = []
+    turns = []
+    for m, l in new:
+        c = m[:3, :3] @ centre + m[:3, 3]
+        q = next((q for q in spots if np.abs(q[0] - c).max() < 1), None)
+        if q is None:
+            spots.append(q := [c, 0, l])
+        turns.append(q[1])
+        q[1] += 1
+    best = new[0][1] if new else 0
+    new = [new[i] for i in sorted(range(len(new)), key=lambda i: (new[i][1] < 0.8 * best, turns[i] > 1, -new[i][1]))]
     if part is None or not new:
         return new[:keep]
     ids, count = part(np.array([m for m, _ in new])), {}
     keep_it = []
     for n, i in enumerate(ids):
         count[int(i)] = count.get(int(i), 0) + 1
-        keep_it.append(n < keep or count[int(i)] <= 3)
+        keep_it.append(n < keep or count[int(i)] <= 3 or count[int(i)] <= ROW and new[n][1] > 0.8 * best)
     return [x for x, ok in zip(new, keep_it) if ok]
 
 
-def _follow(a, b, m, tree):
+def _tree(a):
+    """The points of an outline for _follow: their places, normals and directions, in the order of the search tree."""
+    t = native.Points(a.x)
+    return t.items, np.ascontiguousarray(a.frame[t.order][:, :, 1]), np.ascontiguousarray(a.frame[t.order][:, :, 2]), t.start, t.box, t.parts
+
+
+def _follow(tree, b, m):
     """Pull the outlines together. Returns the motion and the length that runs together, seen from opposite sides."""
     s = slice(None, None, 2)
-    x, n, t = b.x[s], b.frame[s][:, :, 1], b.frame[s][:, :, 2]
-    for reach in (1.5, 0.8, 0.5, 0.4):
-        p = x @ m[:3, :3].T + m[:3, 3]
-        d, j = tree.query(p, 4, distance_upper_bound=reach, workers=1)
-        hit = np.isfinite(d)
-        j = np.where(hit, j, 0)
-        ok = hit & (np.einsum("ikj,ij->ik", a.frame[j][..., 1], n @ m[:3, :3].T) < -0.8) & (np.einsum("ikj,ij->ik", a.frame[j][..., 2], t @ m[:3, :3].T) < -0.8)
-        k = ok.argmax(1)
-        on = np.flatnonzero(ok[np.arange(len(k)), k])
-        if len(on) < 6:
-            return m, 0.0
-        q = a.x[j[on, k[on]]]
-        ca, cb = q.mean(0), x[on].mean(0)
-        u, sv, vt = np.linalg.svd((x[on] - cb).T @ (q - ca))
-        r = vt.T @ np.diag([1, 1, np.sign(np.linalg.det(vt.T @ u.T))]) @ u.T
-        if sv[1] < 1e-3 * max(sv[0], 1e-9):
-            return m, 0.0                           # a straight line leaves the turn open
-        m = np.eye(4)
-        m[:3, :3], m[:3, 3] = r, ca - r @ cb
-    p = x @ m[:3, :3].T + m[:3, 3]
-    d, j = tree.query(p, 4, distance_upper_bound=0.45, workers=1)
-    hit = np.isfinite(d)
-    j = np.where(hit, j, 0)
-    ok = hit & (np.einsum("ikj,ij->ik", a.frame[j][..., 1], n @ m[:3, :3].T) < -0.8) & (np.einsum("ikj,ij->ik", a.frame[j][..., 2], t @ m[:3, :3].T) < -0.8)
-    return m, float(ok.any(1).sum() * STEP * 2)
+    m = np.array(m, float)
+    n = native._follow(*tree, *(np.ascontiguousarray(q) for q in (b.x[s], b.frame[s][:, :, 1], b.frame[s][:, :, 2])), m)
+    return m, n * STEP * 2
 
 
 def common(va, fa, vb, fb) -> list:

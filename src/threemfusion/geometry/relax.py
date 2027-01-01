@@ -11,8 +11,12 @@ from scipy.spatial.transform import Rotation
 from .evidence import _box
 
 
+LOOSE = 0.3         # mm between touching faces, at most. More is no clearance but a wrong place
+
+
 def _pull(a, b, m, reach, count, rng, kept: dict):
-    """Where points of b (lying at m in a's frame) should go: (points, directions, distances, weights), all in a's frame."""
+    """Where points of b (lying at m in a's frame) should go: (points, directions, distances, weights, faces), all in a's frame.
+    faces: whether these are points of touching faces, which stay one clearance apart, or of outlines."""
     out = []
     lo, hi = np.maximum(a.lo, _box(b, m)[0]) - reach, np.minimum(a.hi, _box(b, m)[1]) + reach
     r = m[:3, :3].T
@@ -36,7 +40,7 @@ def _pull(a, b, m, reach, count, rng, kept: dict):
         ok = (d < reach) & (np.einsum("ij,ij->i", b.n[i] @ r, n) < -0.7)
         if ok.sum() > 5:
             w = (1 - (d[ok] / reach) ** 2) ** 2
-            out.append((p[ok], n[ok], np.einsum("ij,ij->i", q[ok] - p[ok], n[ok]), w * b.w[i][ok] * kept["each"]))
+            out.append((p[ok], n[ok], np.einsum("ij,ij->i", q[ok] - p[ok], n[ok]), w * b.w[i][ok] * kept["each"], True))
     x, face, along, beyond, tree, _ = a.lines()
     y, k, u, o, own, _ = b.lines()
     if out and tree is not None and own is not None:
@@ -49,14 +53,19 @@ def _pull(a, b, m, reach, count, rng, kept: dict):
             ok = (np.einsum("ij,ij->i", face[j], k[i] @ r) < -0.85) & (np.einsum("ij,ij->i", along[j], u[i] @ r) < -0.7) & (np.einsum("ij,ij->i", beyond[j], o[i] @ r) > 0.96)
             if ok.sum() > 10:
                 y, j = y[ok], j[ok]
-                side = np.cross(face[j], along[j])
+                # The surface beyond the cut goes on across the joint, also where it slopes and the parts are not quite closed.
+                side = beyond[j] + o[i[ok]] @ r
+                side /= np.linalg.norm(side, axis=1)[:, None]
                 w = (1 - (d[ok] / reach) ** 2) ** 2
-                out.append((y, side, np.einsum("ij,ij->i", x[j] - y, side), w * 0.7 * out[0][3].sum() / max(w.sum(), 1e-9)))
+                out.append((y, side, np.einsum("ij,ij->i", x[j] - y, side), w * 0.7 * out[0][3].sum() / max(w.sum(), 1e-9), False))
     return out
 
 
-def relax(shapes: dict, at: dict, unit: dict, steps: int = 10, count: int = 600, start: float = 1.2) -> dict:
-    """shapes: {part: Shape alone}, at: {part: motion}, unit: {part: parts with the same number stay together}. Returns new motions."""
+def relax(shapes: dict, at: dict, unit: dict, steps: int = 10, count: int = 600, start: float = 1.2, clearance: bool = False, tell: dict | None = None) -> dict:
+    """shapes: {part: Shape alone}, at: {part: motion}, unit: {part: parts with the same number stay together}. Returns new motions.
+
+    clearance: parts made to fit loosely are not closed completely, or a figure of many parts comes out too small. How far
+    apart the faces stay is solved for together with the places: only one distance lets the sloping surfaces go on."""
     at = {i: m.copy() for i, m in at.items()}
     keys = sorted({unit[i] for i in at})
     if len(keys) < 2:
@@ -72,10 +81,12 @@ def relax(shapes: dict, at: dict, unit: dict, steps: int = 10, count: int = 600,
     pairs = [(i, j) for n, i in enumerate(rows) for j in rows[n + 1:] if unit[i] != unit[j] and
              (boxes[i][0] < boxes[j][1] + 2).all() and (boxes[j][0] < boxes[i][1] + 2).all()]
     kept: dict = {}
+    gap = 0.0
     for s in range(steps):
         reach = max(start * 0.8 ** s, 0.4)
         n = 6 * len(keys)
-        a, b = np.zeros((n, n)), np.zeros(n)
+        a, b = np.zeros((n + 1, n + 1)), np.zeros(n + 1)
+        rest = total = 0.0
         centre = np.zeros((len(keys), 3))
         for i in rows:
             centre[of[unit[i]]] += shapes[i].area * sum(_box(shapes[i], at[i])) / 2
@@ -87,7 +98,7 @@ def relax(shapes: dict, at: dict, unit: dict, steps: int = 10, count: int = 600,
                 mine = kept.setdefault((x, y), {})
                 if "i" in mine and len(mine["i"]) < 6:
                     continue
-                for p, d, off, w in _pull(shapes[x], shapes[y], rel, reach, count, rng, mine):
+                for p, d, off, w, touch in _pull(shapes[x], shapes[y], rel, reach, count, rng, mine):
                     p, d = p @ at[x][:3, :3].T + at[x][:3, 3], d @ at[x][:3, :3].T
                     jy = np.concatenate([np.cross(p - centre[v], d), d], 1)
                     jx = -np.concatenate([np.cross(p - centre[u], d), d], 1)
@@ -99,14 +110,31 @@ def relax(shapes: dict, at: dict, unit: dict, steps: int = 10, count: int = 600,
                     a[r, q] += wx @ jy
                     b[q] += wy @ off
                     b[r] += wx @ off
-        free = np.setdiff1d(np.arange(n), np.arange(6 * still, 6 * still + 6))
+                    rest += w @ off ** 2
+                    total += w.sum()
+                    if touch:                           # moved by `off` they would close, by off + gap they keep their distance
+                        a[q, n] -= wy.sum(1)
+                        a[n, q] -= wy.sum(1)
+                        a[r, n] -= wx.sum(1)
+                        a[n, r] -= wx.sum(1)
+                        a[n, n] += w.sum()
+                        b[n] -= w @ off
+        free = np.setdiff1d(np.arange(n + (1 if clearance else 0)), np.arange(6 * still, 6 * still + 6))
         m = a[np.ix_(free, free)]
         # What nothing holds stays where it is. Turns are weighed by the size of the part.
-        for k in range(len(free)):
+        for k in range(len(free) - (1 if clearance else 0)):
             m[k, k] = m[k, k] * 1.0001 + (1e-3 * size[free[k] // 6] * (400 if free[k] % 6 < 3 else 1)) * 0.02
-        step = np.zeros(n)
+        step = np.zeros(n + 1)
+        if clearance:                                   # where only straight walls meet, nothing tells the distance: it stays 0
+            m[-1, -1] += 2e-3 * total + 1e-9
         step[free] = np.linalg.solve(m, b[free])
-        step = step.reshape(-1, 6)
+        if clearance and not 0 <= step[n] <= LOOSE:
+            step[free[:-1]] = np.linalg.solve(m[:-1, :-1], b[free[:-1]] - m[:-1, -1] * (LOOSE if step[n] > 0 else 0.0))
+            step[n] = LOOSE if step[n] > 0 else 0.0
+        gap, left = step[n], max(rest - step @ b, 0.0)
+        if tell is not None:
+            tell.update(gap=gap, left=(left / max(total, 1e-9)) ** 0.5, hold=1 / np.linalg.inv(m)[-1, -1] / max(total, 1e-9), steps=s)
+        step = step[:n].reshape(-1, 6)
         for i in rows:
             k = of[unit[i]]
             t = np.eye(4)

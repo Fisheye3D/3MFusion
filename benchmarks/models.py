@@ -154,6 +154,62 @@ def case(name, kind, solids, how="exact", seed=1, names=None, colors=None, decoy
     return Case(name, kind, parts, truth, set(open), note)
 
 
+# Sections on separate plugs ------------------------------------------------
+def on_plugs(rng, sections, room=0.1, halves=True, flat=True, sides=4):
+    """A figure in sections that hold together by separate square plugs, as large figures for printing in colors do.
+    Each section is cut once more, so that plugs and pieces of a section find each other before the sections do.
+    Returns the pieces of the sections, the plugs, and the plugs' size."""
+    whole = critter(rng)
+    hole = lambda q: (M.cube((8 - 2 * q, 8 - 2 * q, 14 - 2 * q), True) if sides == 4 else M.cylinder(14 - 2 * q, 4.6 - q, 4.6 - q, sides, True))
+    for _ in range(400):
+        parts, plugs = [whole], []
+        while len(parts) < sections:
+            parts.sort(key=lambda p: -p.volume())
+            p = parts[0]
+            lo, hi = np.array(p.bounding_box()).reshape(2, 3)
+            c, n = (lo + hi) / 2 + rng.normal(size=3) * 0.06 * (hi - lo), rng.normal(size=3) * (hi - lo)
+            n /= np.linalg.norm(n)
+            side = sheet(rng, c, n, 0.0 if flat else 2.0)(0.0)
+            a, b = pieces_of(p ^ side), pieces_of(p - side)
+            x = np.cross(n, [1, 0, 0] if abs(n[0]) < 0.7 else [0, 1, 0])
+            x /= np.linalg.norm(x)
+            m = np.concatenate([np.stack([x, np.cross(n, x), n], 1), np.asarray(c)[:, None]], 1)
+            plug, slot = hole(room).transform(m), hole(0).transform(m)
+            wall = (M.cube((13, 13, 20), True)).transform(m)
+            if len(a) != 1 or len(b) != 1 or (wall - p).volume() > 0.01 or any((slot ^ q).volume() > 0 for q in plugs) or min(a[0].volume(), b[0].volume()) < 0.1 * whole.volume():
+                break
+            parts[:1] = [a[0] - slot, b[0] - slot]
+            plugs.append(plug)
+        else:
+            if not halves:
+                return parts, plugs
+            out = []
+            for p in parts:
+                try:
+                    out += cut(rng, p, 2, 1.0, 0.0, True)
+                except RuntimeError:
+                    break
+            else:
+                return out, plugs
+    raise RuntimeError("no way to cut it was found")
+
+
+def plug_cases(seed=1):
+    """The hard question of large figures: which way round a section sits on its plug, and which plug belongs into a hole."""
+    r = lambda k: np.random.default_rng(seed * 1000 + 50 + k)
+    for sections in (2, 3, 4):
+        def make(n=sections, name="plug-%d-sections" % sections):
+            parts, plugs = on_plugs(r(n), n)
+            return case(name, "C", [*parts, *plugs], "remeshed", seed)
+        yield make
+
+    def strays(name="plug-strays"):
+        parts, plugs = on_plugs(r(9), 3)
+        wrong = [M.cube((7.4, 7.4, 22), True), M.cylinder(18, 3.6, 3.6, 6, True), M.cube((7.6, 5, 9), True)]
+        return case(name, "D", [*parts, *plugs], "remeshed", seed, decoys=wrong, note="three pins of something else fit the holes loosely")
+    yield strays
+
+
 # The cases ------------------------------------------------------------------
 def two(wave, how, gap, seed, body=critter):
     rng = np.random.default_rng(seed)

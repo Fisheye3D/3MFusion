@@ -383,3 +383,28 @@ def test_a_spot_without_a_matching_surface_still_gets_the_part():
     c = o.parts[1].bounds().mean(0)
     assert abs(np.linalg.norm(c) - 23) < 1 and np.linalg.norm(c - top) < 5
     assert o.parts[1].metadata["placement"]["status"] == asm.UNCERTAIN
+
+
+def test_left_over_parts_are_announced_with_a_way_to_go_on(win, monkeypatch):  # noqa: F811
+    """A popup for real parts without a place, none for possible extras alone, and the website only after a click."""
+    from threemfusion.app import assemble_panel as ap
+    opened, w = [], win
+    monkeypatch.setattr(ap.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
+
+    def part(status, extra=""):
+        return Part("p", np.eye(3), np.array([[0, 1, 2]]), metadata={"placement": {"status": status, "extra": extra, "others": [], "group": 0}})
+    w.asm.tell_left_over([part(asm.MATCHED), part(asm.UNPLACED, "a dowel")])
+    assert w.asm.left_over is None
+    w.asm.tell_left_over([part(asm.MATCHED), part(asm.UNPLACED), part(asm.UNPLACED, "a dowel")])
+    box = w.asm.left_over
+    assert box.isVisible() and not box.isModal() and "1 part has" in box.text() and "cannot always place every part" in box.informativeText()
+    assert not opened
+    next(b for b in box.buttons() if "directions" in b.text()).click()
+    assert opened == [ap.DIRECTIONS]
+    w.asm.tell_left_over([part(asm.UNPLACED)])
+    box = w.asm.left_over
+    assert box.close() and not box.isVisible()          # the X of the window closes it
+    w.asm.tell_left_over([part(asm.UNPLACED)])
+    w.asm.not_again.setChecked(True)
+    w.asm.tell_left_over([part(asm.UNPLACED)])
+    assert w.asm.left_over is None

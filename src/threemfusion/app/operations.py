@@ -154,7 +154,7 @@ def split(parts, rows, palette, settings: SplitSettings, colors, region_sel, pro
             continue
         issues += r.issues
         progress(base + 0.87 / max(len(todo), 1), "Measuring the parts of %s" % p.name)
-        rep = check_split(r.original, r.solids, r.parts, p.paint, resolution=r.resolution)
+        rep = check_split(r.original, r.solids, r.parts, r.paint if p.paint is not None else None, resolution=r.resolution)
         if colors is not None or only_r:
             # Unselected colors stay on the body on purpose; the body keeps their paint.
             rep.warnings = [w for w in rep.warnings if "another color" not in w]
@@ -173,7 +173,7 @@ def split(parts, rows, palette, settings: SplitSettings, colors, region_sel, pro
     return Outcome(out, names[settings.strategy], reports, notes,
                    {"strategy": settings.strategy.value, "depth": settings.depth, "clearance": settings.clearance,
                     "resolution": settings.resolution, "direction": list(map(float, settings.direction)),
-                    "by_region": settings.by_region, "colors": sorted(colors) if colors else None}, issues)
+                    "by_region": settings.by_region, "smallest": settings.smallest, "colors": sorted(colors) if colors else None}, issues)
 
 
 def split_area(parts, i, mask, palette, settings: SplitSettings, soften, progress, cancelled) -> Outcome:
@@ -221,6 +221,36 @@ def smooth(parts, rows, strength, colors, grow, progress, cancelled) -> Outcome:
         notes.append("%s: borders moved by up to %.2f mm." % (p.name, r.max_shift))
         out[i] = replace(p, paint=r.paint)
     return Outcome(out, "Border smoothing", notes=notes, details={"strength": strength, "grow": {str(k): v for k, v in grow.items()}})
+
+
+def stray_spots(parts, rows, palette, level, colors, progress, cancelled) -> Outcome:
+    """Color Split AI Assist: propose the color around them for spots that look like leftovers of a conversion. The
+    paint of the project only changes when the user keeps the proposal."""
+    from ..geometry import details, stray      # not loaded unless somebody uses it
+    out, notes, found, area, rows_, changed = list(parts), [], 0, 0.0, [], {}
+    rgb = [c.rgb for c in palette]
+    for n, i in enumerate(rows):
+        p = parts[i]
+        if cancelled():
+            from ..geometry.implicit import Cancelled
+            raise Cancelled()
+        if p.paint is None or len(p.used_colors()) < 2:
+            continue
+        progress(n / len(rows), "Looking for stray spots on %s" % p.name)
+        d, which = stray.find(p.paint, rgb, level, colors)
+        if not len(which):
+            continue
+        out[i] = replace(p, paint=details.absorb(p.paint, d, which))
+        found += len(which)
+        area += float(d.area[which].sum())
+        for name, k, a in d.count(which, palette):
+            old = changed.get(name, (0, 0.0))
+            changed[name] = (old[0] + k, old[1] + a)
+    if not found:
+        raise ValueError("The AI found no stray spots. The paint stays as it is.")
+    notes.append("The AI calls %d spots stray, %.1f mm\u00b2 together. Please compare with Show original before you keep it." % (found, area))
+    notes.append("They would take the color around them: %s." % details.words(sorted(((k, *v) for k, v in changed.items()), key=lambda x: -x[2])))
+    return Outcome(out, "Stray spots", notes=notes, details={"level": level, "spots": found, "area": area})
 
 
 def fix(parts, rows, mode, value, progress, cancelled) -> Outcome:

@@ -1,18 +1,17 @@
 # Test report
 
-Version 0.5.0, 28 December 2026. Windows 11, Intel Core i9-10900K, 32 GB of memory, Python 3.13.14.
+Version 0.6.0, 1 January 2027. Windows 11, Intel Core i9-10900K, 32 GB of memory, GeForce RTX 3090, Python 3.13.
 
 ## Summary
 
-- **Assembly on models with a known answer:** on 68 new test models, 0.5.0 put 440 of 470 parts in the right place and called no wrong place certain. Version 0.4.0 managed 241, with 23 wrong places called certain. The median time fell from 6.3 to 4.5 seconds, the slowest twentieth from 317 to 42 seconds. They are made by `benchmarks/models.py` and measured with `benchmarks/run.py`.
-- **Automated tests:** 180 of 180 passed on Windows 11 on the final code. GitHub runs the 159 tests that need no display on Windows, Linux (Intel/AMD and ARM) and macOS (Apple silicon and Intel), and the 21 window tests on both kinds of Linux. A release is only published when all of them pass.
-- **Found by the first runs on other processors:** on ARM, distances to color borders were wrong, which touched border smoothing, the brush and the split check, but not the split itself. They are now computed exactly on every processor. The estimate of the thinnest wall when making room depended on chance, and is now steady.
-- **An open question from earlier:** While 0.2.0 was made the window test failed once, while several heavy jobs ran at the same time: the assembly check gave no result. That step then passed 1,212 repeats and the next full run. The cause was not found.
+- **Automated tests:** 258 of 258 passed on Windows 11 on the final code. GitHub runs the tests that need no display on Windows, Linux (Intel/AMD and ARM) and macOS (Apple silicon and Intel), and the window tests on both kinds of Linux. Two assembly tests fail on Intel Macs, where parts that belong together were not recognized as certain. The Intel Mac version is held back until that is fixed.
+- **Splitting:** 15 painted models with the final code. Every part was closed, and 0 to 0.21 percent of the surface has a color other than the paint. The fourteen that were also measured with 0.5.0 are all closer to the paint now. Five models take longer than before.
+- **Assembly:** on six real models and three made-up sets with a known answer, no part was called certain in a wrong place. Seven models were timed against 0.5.0, one after the other with loading included, and all seven were faster. Eight more were run with 0.6.0 only.
 - **Packaged Windows app:** built with PyInstaller. It passed its self-test (split, export, reading back, reassembly) and a window test in which it presses its own buttons, from import to export, for one split and one painted model. File dialogs were not part of that. The installer was built with Inno Setup, installed without questions into a test folder, passed the self-test there, and removed itself completely.
-- **Real models:** 17 files. Eight painted ones were split and nine split ones put together. Every export was read back and compared. They are other people's work, so they are neither included nor listed here.
-- **Bambu Studio 2:** its command line read three exports without an error and saved them again. All parts kept their triangles, volumes and distances to each other. The window of Bambu Studio was not used.
-- **OrcaSlicer:** tested with version 0.1.0 only. The file format has not changed since.
-- **Installers for macOS and Linux:** built by GitHub, where each packaged app passed its self-test (split, export, reading back, reassembly). Nobody has used them on a real Mac or Linux computer yet, and their windows have not been looked at.
+- **OrcaSlicer 2:** opened the exported parts of five split models, 18 parts, and called every one manifold.
+- **Bambu Studio 2:** its command line read three exports of 0.5.0 without an error. The file format has not changed since. Its window was not used.
+- **Real models:** they are other people's work, so they are neither included nor listed here.
+- **Installers for macOS and Linux:** built by GitHub, where each packaged app passed its self-test (split, export, reading back, reassembly). A file is only published when its system passed all tests. Nobody has used them on a real Mac or Linux computer yet, and their windows have not been looked at.
 - **Not tested:** a second Windows computer, and a real print. See [known limitations](KNOWN-LIMITATIONS.md).
 
 ## Precision and speed of splitting

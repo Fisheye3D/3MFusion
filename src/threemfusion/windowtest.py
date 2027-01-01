@@ -28,7 +28,7 @@ def run(args: list[str]) -> int:
     w = MainWindow(QSettings(str(folder / "settings.ini"), QSettings.IniFormat), recover=False)
     w.autosave_path = folder / "recovery.3mfusion"
     w.resize(1600, 980)
-    w.move(-4000, 0)                    # out of the way of whoever uses this computer
+    w.move(-12000, 0)                    # out of the way of whoever uses this computer
     w.show()
     w.jobs.failed.connect(lambda m: lines.append("the app reported: " + m))
     w.jobs.cancelled.connect(lambda: lines.append("the app reported: cancelled"))

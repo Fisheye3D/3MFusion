@@ -26,7 +26,9 @@ from threemfusion.geometry import assemble as asm  # noqa: E402
 from threemfusion.geometry.insertion import name_direction  # noqa: E402
 from threemfusion.geometry.issues import find_issues  # noqa: E402
 from threemfusion.geometry.partition import QUALITY, SplitSettings, Strategy  # noqa: E402
+from threemfusion.io.project import save_project  # noqa: E402
 from threemfusion.io.write import write_3mf  # noqa: E402
+from threemfusion.model import Document  # noqa: E402
 
 FRONT = ((0.35, -1, 0.25), (-0.35, 1, 0.25))
 FLAT = ((0, -0.25, 1), (0, -0.25, -1))              # wall art lies on its back
@@ -128,6 +130,8 @@ def assemble(path: Path, out: Path, budget: float) -> dict:
     t = time.time()
     o = _auto(parts, budget, say, quiet)
     say.mark("assemble", t)
+    save_project(out / "assembled.3mfusion", Document(o.parts, pal), None, [], {})
+    choice = choose(o, pal, doc.pictures, out, say, quiet)
     done = o.parts
     note = [p.metadata["placement"] for p in done]
     sure = (asm.SAVED, asm.CONNECTOR, asm.MATCHED, asm.KEPT)
@@ -173,7 +177,7 @@ def assemble(path: Path, out: Path, budget: float) -> dict:
                    "" if s.free else " (push, %.2f mm)" % s.press if s.press else " (blocked)") for s in p.steps]],
          "geometry_unchanged": all(len(p.faces) == n for p, n in zip(done, start["faces"])) and
          max(abs(volume(p) - v) / max(abs(v), 1e-9) for p, v in zip(done, start["volume"])) < 1e-6,
-         "export": back, "seconds": say.times, "notes": o.notes, "import_messages": [d.level + ": " + d.message for d in doc.diagnostics],
+         "export": back, "choice": choice, "seconds": say.times, "notes": o.notes, "import_messages": [d.level + ": " + d.message for d in doc.diagnostics],
          "table": [[p.name, asm.WORDS[q["status"]], q["confidence"], q["reason"], q["area"], q["overlap"], q["neighbors"]] for p, q in zip(done, note)]}
     md = ["# Assembly test: %s" % path.name, "",
           "%d parts, %s triangles, %d colors." % (r["parts"], "{:,}".format(r["triangles"]), r["colors"]), "",
@@ -190,6 +194,19 @@ def assemble(path: Path, out: Path, budget: float) -> dict:
           *["| %s | %s | %.2f | %s | %.0f | %.2f | %s |" % (*t[:6], ", ".join(t[6])) for t in r["table"]], "", "## Building order", "",
           *["%d. %s" % (k, s) for k, s in enumerate(r["order"], 1)], "", "## Messages", "", *["- " + n for n in [*r["import_messages"], *r["notes"]]], ""]
     (out / "report.md").write_text("\n".join(md), encoding="utf-8")
+    return r
+
+
+def choose(o, pal, items, out, say, quiet) -> dict:
+    """What the pictures in the file say about the parts with several places. Changes nothing in `o`."""
+    rows = [i for i, p in enumerate(o.parts) if len((p.metadata.get("placement") or {}).get("others") or []) and p.metadata["placement"]["status"] == "uncertain"]
+    r = {"open": len(rows), "names": [o.parts[i].name for i in rows]}
+    if not rows:
+        return r
+    if items:
+        t = time.time()
+        r["pictures"] = ao.choose_by_pictures(o.parts, rows, pal, [{**q, "box": q.get("box")} for q in items], say, quiet).notes
+        say.mark("pictures", t)
     return r
 
 

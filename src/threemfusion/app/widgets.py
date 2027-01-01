@@ -88,6 +88,12 @@ class Panel(QScrollArea):
         self.setWidget(inner)
         self.form = None
 
+    def minimumSizeHint(self):
+        """As wide as the texts need, so that a system with a wider font does not cut them off."""
+        s = super().minimumSizeHint()
+        s.setWidth(self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width())
+        return s
+
     def add(self, *widgets):
         for w in widgets:
             self.lay.addWidget(w)

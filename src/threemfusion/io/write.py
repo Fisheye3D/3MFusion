@@ -32,8 +32,30 @@ def safe_name(name: str, used: set[str]) -> str:
     return s
 
 
+def _apart(v: np.ndarray, f: np.ndarray) -> np.ndarray:
+    """The corners as an STL stores them, no two of them alike. An STL has no numbers for its corners, so a slicer joins
+    those in the same place. Where two sheets of a closed part touch, or a corner was rounded onto the next one, that
+    tears the surface. Such corners are kept apart by the smallest step the format knows, about 0.00001 mm."""
+    w = v.astype("<f4")
+    if not len(f):
+        return w
+    n = len(v)
+    a, b = np.concatenate([f[:, 0], f[:, 1], f[:, 2]]).astype(np.int64), np.concatenate([f[:, 1], f[:, 2], f[:, 0]]).astype(np.int64)
+    if not np.array_equal(np.sort(a * n + b), np.sort(b * n + a)):
+        return w                                # an open mesh, or one that leaves the joining to the reader
+    used = np.unique(f)
+    for turn in range(60):
+        order = used[np.lexsort(w[used].T)]
+        same = order[1:][(w[order[1:]] == w[order[:-1]]).all(1)]
+        if not len(same):
+            break
+        k = (turn // 2) % 3
+        w[same, k] = np.nextafter(w[same, k], np.float32(np.inf if turn % 2 else -np.inf))
+    return w
+
+
 def stl_bytes(v: np.ndarray, f: np.ndarray, title: str = "") -> bytes:
-    t = v[f].astype("<f4")
+    t = _apart(v, f)[f]
     n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
     rec = np.zeros(len(f), np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]))

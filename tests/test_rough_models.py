@@ -66,13 +66,26 @@ def test_turned_faces_are_repaired_before_the_split_and_a_missing_side_is_not():
     assert o.parts == [c] and o.issues and not o.reports
 
 
-def test_painted_spots_too_fine_for_the_cut_are_listed_with_their_place():
+def _spotted():
     m = trimesh.creation.icosphere(subdivisions=6, radius=10)
     lab = np.zeros(len(m.faces), int)
     lab[m.triangles_center[:, 0] > 6] = 1
-    spot = np.linalg.norm(m.triangles_center - [0, 0, 10], axis=1) < 0.4
-    lab[spot] = 1
-    o = ops.split([part(m, lab)], [0], PALETTE, SplitSettings(resolution=1.5), None, None, *quiet)
+    lab[np.linalg.norm(m.triangles_center - [0, 0, 10], axis=1) < 0.4] = 1
+    return part(m, lab)
+
+
+def test_a_painted_spot_finer_than_the_cut_is_kept():
+    o = ops.split([_spotted()], [0], PALETTE, SplitSettings(resolution=1.5), None, None, *quiet)
+    assert not o.issues and all(r.ok for _, r in o.reports)
+    red = next(q for q in o.parts if q.color == 1)
+    assert np.linalg.norm(red.vertices - [0, 0, 10], axis=1).min() < 0.1
+
+
+def test_lost_spots_are_listed_with_their_place(monkeypatch):
+    """Should the exact layer ever miss something, the user must be told what and where."""
+    from threemfusion.geometry import partition
+    monkeypatch.setattr(partition.Skin, "prisms", lambda *a, **k: partition.m3.Manifold())
+    o = ops.split([_spotted()], [0], PALETTE, SplitSettings(resolution=1.5), None, None, *quiet)
     lost = [i for i in o.issues if i.kind == "lost color area"]
     assert len(lost) == 1 and np.linalg.norm(lost[0].centre - [0, 0, 10]) < 0.5
     assert "Red" in lost[0].text and all(r.ok for _, r in o.reports)

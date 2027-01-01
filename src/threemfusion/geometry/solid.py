@@ -8,6 +8,7 @@ import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components
 
+from .native import crossing_pairs
 from .surface import drop_degenerate, edge_table, face_areas, weld
 
 
@@ -103,7 +104,7 @@ class Shells:
         return s
 
 
-SELF_CHECK_LIMIT = 30_000
+SELF_CHECK_LIMIT = 4_000_000        # triangles; a mesh of 1.6 million takes about two seconds
 
 
 def diagnose(v, f, self_intersections: bool = False) -> Diagnosis:
@@ -134,30 +135,26 @@ def diagnose(v, f, self_intersections: bool = False) -> Diagnosis:
     return d
 
 
-def crossing_faces(v, f) -> np.ndarray:
-    """Pairs of faces that really pass through each other, (n,2)."""
-    from .nearest import o3d
+def crossing_faces(v, f, tolerance: float = 5e-3) -> np.ndarray:
+    """Pairs of faces that really pass through each other by more than
+    `tolerance` mm, rather than only touch, (n,2)."""
     # Slivers thinner than a micrometre are rounding dust from cutting, not
     # crossings that matter, so they are left out of the test.
     side = np.linalg.norm(v[f] - v[np.roll(f, -1, 1)], axis=2).max(1)
     good = np.flatnonzero(2 * face_areas(v, f) > 1e-3 * side)
-    f = f[good]
-    m = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(v), o3d.utility.Vector3iVector(f.astype(np.int32)))
-    return good[_crossings(v, f, np.asarray(m.get_self_intersecting_triangles(), np.int64).reshape(-1, 2))]
+    return good[crossing_pairs(v, f[good], tolerance)]
 
 
-def _crossings(v, f, pairs, tolerance: float = 5e-3) -> np.ndarray:
-    """The pairs that really pass through each other, by more than
-    `tolerance` mm, rather than only touch."""
-    def depth(a, b):
-        t, q = v[f[a]], v[f[b]]
-        n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+def crossing_depth(v, f, pairs) -> np.ndarray:
+    """How far the faces of each pair pass through each other, in mm."""
+    def one(a, b):
+        t, s = v[f[a]], v[f[b]]
+        n = np.cross(s[:, 1] - s[:, 0], s[:, 2] - s[:, 0])
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
-        h = np.einsum("ijk,ik->ij", q - t[:, :1], n)
-        return np.minimum(h.max(1), -h.min(1))
-    if len(pairs) == 0:
-        return pairs
-    return pairs[(np.minimum(depth(pairs[:, 0], pairs[:, 1]), depth(pairs[:, 1], pairs[:, 0])) > tolerance)]
+        d = np.einsum("ijk,ik->ij", t - s[:, :1], n)
+        return np.minimum(d.max(1), -d.min(1))
+    pairs = np.asarray(pairs, int).reshape(-1, 2)
+    return np.minimum(one(pairs[:, 0], pairs[:, 1]), one(pairs[:, 1], pairs[:, 0])) if len(pairs) else np.zeros(0)
 
 
 def make_solid(v, f) -> tuple[m3.Manifold, list[str]]:

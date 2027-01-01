@@ -121,6 +121,9 @@ def test_validator_notices_damage():
     assert not q.ok and q.extra_volume > 100 and q.missing_volume > 100
     q = check_split(r.original, r.solids[:1], r.parts[:1])
     assert not q.ok and q.missing_volume > 3000
+    q = check_split(r.original, [r.solids[0], r.solids[1].translate((0, 0, 500))], r.parts, p.paint)
+    assert q.unowned_area > 1000 and any("lies in no part" in x for x in q.problems)
+    assert check_split(r.original, r.solids, r.parts, p.paint).unowned_area < 0.5
     r.parts[0].faces = r.parts[0].faces[5:]
     assert not check_split(r.original, r.solids, r.parts).ok
     r.parts[0].color, r.parts[1].color = r.parts[1].color, r.parts[0].color
@@ -178,7 +181,7 @@ def knitted():
 def test_bumpy_model_gives_whole_parts_with_a_smooth_inside(by_region):
     p = knitted()
     r, q = split(p, by_region=by_region)
-    assert q.ok and len(r.parts) == 2 and [x.pieces for x in q.parts] == [1, 1]
+    assert q.ok and len(r.parts) == 2 and sorted(x.pieces for x in q.parts) == [1, 2]     # the cap, and a painted speck on the body
     assert any("flake" in n for n in r.notes) and any("specks" in n for n in r.notes) == by_region
     cap = min(r.parts, key=volume)
     c = cap.vertices[cap.faces].mean(1)

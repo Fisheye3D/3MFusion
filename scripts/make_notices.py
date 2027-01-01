@@ -6,9 +6,9 @@ from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SEEDS = ["numpy", "scipy", "trimesh", "manifold3d", "numba", "open3d", "PySide6-Essentials", "vtk", "pyvista", "pyvistaqt"]
+SEEDS = ["numpy", "scipy", "trimesh", "manifold3d", "numba", "open3d", "PySide6-Essentials", "vtk", "pyvista", "pyvistaqt", "wgpu"]
 LABEL = {"manifold3d": "Apache-2.0", "scipy": "BSD-3-Clause", "matplotlib": "Matplotlib licence (PSF based)", "trimesh": "MIT",
-         "cycler": "BSD-3-Clause", "kiwisolver": "BSD-3-Clause", "colorama": "BSD-3-Clause", "markdown-it-py": "MIT", "mdurl": "MIT",
+         "rendercanvas": "BSD-2-Clause", "cycler": "BSD-3-Clause", "kiwisolver": "BSD-3-Clause", "colorama": "BSD-3-Clause", "markdown-it-py": "MIT", "mdurl": "MIT",
          "vtk": "BSD-3-Clause", "pyside6-essentials": "LGPL-3.0-only (chosen from LGPL-3.0, GPL-2.0, GPL-3.0)",
          "shiboken6": "LGPL-3.0-only (chosen from LGPL-3.0, GPL-2.0, GPL-3.0)"}
 HEAD = """3MFusion third-party notices
@@ -28,6 +28,9 @@ https://code.qt.io/cgit/pyside/pyside-setup.git and https://download.qt.io/
 Open3D's binary contains other open source libraries (Embree, oneTBB and
 others). Their list and licences are kept by the Open3D project at
 https://github.com/isl-org/Open3D/tree/main/3rdparty
+
+The wgpu package holds the wgpu-native library (MIT or Apache-2.0,
+https://github.com/gfx-rs/wgpu-native), through which the graphics card is used.
 
 """
 

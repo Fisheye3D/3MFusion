@@ -27,10 +27,12 @@ from scipy.sparse.linalg import cg
 import numpy as np
 
 from ..model import Paint, Part
+from . import details
 from .implicit import Cancelled, isosurface
 from .issues import Issue
 from .nearest import SurfaceIndex
-from .solid import Shells, from_arrays, make_solid, to_arrays
+from .skin import DEPTH, LEAN, Skin
+from .solid import Shells, crossing_depth, crossing_faces, from_arrays, make_solid, to_arrays
 from .surface import edge_table, face_areas, regions, split_edges
 
 
@@ -43,6 +45,10 @@ class Strategy(str, Enum):
 QUALITY = {"draft": 0.6, "standard": 0.35, "fine": 0.2}
 MIN_PIECE = 0.3                 # mm³, loose bits below this join their neighbour
 DUST = 0.01                     # mm³, loose bits below this cannot be printed and are left out
+NOTHING = 1e-5                  # mm³, rounding dust of the cutting itself
+FILM = 2e-4                     # mm³, the same for a film between two walls
+INNER = 1.4                     # step of the cut faces below the exact surface layer, in units of the resolution
+PAINTED = 1e-3                  # mm², a loose bit with this much paint of its own color is a detail, not a leftover
 MIN_AREA = 0.5                  # mm², smaller regions cannot become a part of their own
 FINISH = 5e-4                   # mm
 SKIN = 1.0                      # mm, below this depth the cut follows the painted border exactly
@@ -59,6 +65,7 @@ class SplitSettings:
     resolution: float = 0.35                    # mm, sampling step of the cut surfaces
     clearance: float = 0.0                      # mm, total gap between mating faces
     body: int | None = None                     # color that keeps the rest; None = the largest
+    smallest: float = 0.0                       # mm, painted areas narrower than this join their neighbour; 0 keeps all
 
 
 @dataclass
@@ -69,6 +76,7 @@ class SplitResult:
     resolution: float
     notes: list[str] = dfield(default_factory=list)
     issues: list = dfield(default_factory=list)         # areas that could not be split
+    paint: Paint | None = None                          # the paint that was followed
 
 
 Progress = Callable[[float, str], None]
@@ -89,14 +97,16 @@ class _Blend:
     solved on a coarse grid; close to the outside the distances take over.
     """
 
-    def __init__(self, solid_index: SurfaceIndex, inner: SurfaceIndex, rest: SurfaceIndex, lo, hi, h, check):
+    def __init__(self, solid_index: SurfaceIndex, inner: SurfaceIndex, rest: SurfaceIndex, lo, hi, h, check, kept: dict):
         size = hi - lo
         self.g = g = max(h, float(np.prod(size) / GRID_NODES) ** (1 / 3))
         n = np.ceil(size / g).astype(int) + 3
         self.lo = (lo + hi) / 2 - (n - 1) / 2 * g
         p = self.lo + np.stack(np.meshgrid(*(np.arange(k) for k in n), indexing="ij"), -1).reshape(-1, 3) * g
         check()
-        free = solid_index.inside(p)
+        if "free" not in kept:                      # the same for every color
+            kept["free"] = solid_index.inside(p)
+        free = kept["free"].copy()
         grid = free.reshape(n)
         for axis in range(3):                       # the outermost layer is never inside
             np.moveaxis(grid, axis, 0)[[0, -1]] = False
@@ -124,9 +134,9 @@ class _Blend:
         return map_coordinates(self.u, ((p - self.lo) / self.g).T, order=1, mode="nearest")
 
 
-def _cutter(solid_index: SurfaceIndex, inner: SurfaceIndex, rest: SurfaceIndex, st: SplitSettings, lo, hi, h, check):
+def _cutter(solid_index: SurfaceIndex, inner: SurfaceIndex, rest: SurfaceIndex, st: SplitSettings, lo, hi, h, check, kept):
     margin = 1.5 * h
-    blend = _Blend(solid_index, inner, rest, lo, hi, h, check)
+    blend = _Blend(solid_index, inner, rest, lo, hi, h, check, kept)
 
     def through(p):
         d_in = inner.closest(p, exact=False)[0]
@@ -147,7 +157,8 @@ def _cutter(solid_index: SurfaceIndex, inner: SurfaceIndex, rest: SurfaceIndex, 
         t = np.minimum(np.minimum(a, b) / SKIN, 1)
         out[need] = np.maximum(out[need], (1 - t) * (a - b) + t * REACH * blend(p[need]))
         return out
-    return isosurface(through, lo, hi, h, 2.05, check=check)
+    # The surface layer is cut exactly afterwards, so this only has to be smooth.
+    return isosurface(through, lo, hi, h, 2.05, bisect=1 if st.strategy is Strategy.THROUGH else 3, check=check)
 
 
 def _directed_cutter(paint: Paint, mine: np.ndarray, st: SplitSettings, h, check):
@@ -170,35 +181,65 @@ def _directed_cutter(paint: Paint, mine: np.ndarray, st: SplitSettings, h, check
     return isosurface(field, lo, hi, h, None, near, bisect=8, continuous=False, check=check)
 
 
-def _tidy(a: m3.Manifold, b: m3.Manifold, h: float):
+def _tidy(a: m3.Manifold, b: m3.Manifold, h: float, painted=None):
     """Hand slivers and unprintably small loose bits to the other side, so that
-    no volume is lost."""
-    def sort(s):
+    no volume is lost. `painted(points, side)` tells which points lie on surface
+    that is painted in the color of that side; a bit that has some stays."""
+    def sort(s, side):
         q = Shells(s)
         thin = 2 * q.volume / np.maximum(q.area, 1e-12)
         bad = (q.volume > 0) & ((q.volume < MIN_PIECE) | (thin < 0.02 * h))         # a hollow has a negative volume and stays
+        if painted is not None and bad.any():
+            i = np.flatnonzero((bad & (q.volume > NOTHING))[q.of])
+            if len(i):
+                own = painted(q.v[q.f[i]].mean(1), side)
+                area = np.bincount(q.of[i], face_areas(q.v, q.f[i]) * own, minlength=q.n)
+                bad &= area < PAINTED
+        if painted is not None:
+            # A film no thicker than the lean of the walls is left over from the
+            # cutting. Joined to the other side it would only leave a seam in it.
+            film = bad & ((thin < 2 * LEAN) & (q.volume < FILM) | (q.volume < NOTHING))
+            if film.any():
+                q.volume[film] = np.nan
+                bad &= ~film
         return q, bad
     if a.is_empty() or b.is_empty():
         return a, b
-    (qa, ba), (qb, bb) = sort(a), sort(b)
-    if not ba.any() and not bb.any():
+    (qa, ba), (qb, bb) = sort(a, 0), sort(b, 1)
+    if not ba.any() and not bb.any() and not np.isnan(qa.volume).any() and not np.isnan(qb.volume).any():
         return a, b
     # A sliver with nothing on the other side to join must stay where it is.
     if bb.all():
         return a + b, m3.Manifold()
     if ba.all():
         return m3.Manifold(), a + b
-    return qa.take(~ba) + qb.take(bb), qb.take(~bb) + qa.take(ba)
+    good = lambda q, bad: q.take(~bad & ~np.isnan(q.volume))
+    return good(qa, ba) + qb.take(bb), good(qb, bb) + qa.take(ba)
 
 
-def _without_dust(s: m3.Manifold) -> tuple[m3.Manifold, int]:
+def _without_dust(s: m3.Manifold, least: float = DUST) -> tuple[m3.Manifold, int]:
     if s.is_empty():
         return s, 0
     q = Shells(s)
-    keep = np.abs(q.volume) >= DUST
+    keep = np.abs(q.volume) >= least
     if not keep.any() or keep.all():
         return s, 0
     return q.take(keep), int((~keep).sum())
+
+
+def _finished(s: m3.Manifold):
+    """The mesh of a part without needlessly short edges. Merging them can push faces through
+    each other by a few hundredths of a millimetre. Then a gentler merge is used, or none."""
+    best = None
+    for step in (FINISH, FINISH / 4, 0.0):
+        fine = _without_dust(s.simplify(step) if step else s, NOTHING)[0]
+        v, f = to_arrays(fine if not fine.is_empty() else s)
+        bad = int((crossing_depth(v, f, crossing_faces(v, f)) > 5e-3).sum())
+        if best is None or bad < best[0]:
+            best = bad, v, f
+        if bad == 0:
+            break
+    return best[1:]
 
 
 def project_paint(v, f, paint: Paint, inside_color: int, min_edge: float, outer_tolerance: float = 1e-3) -> Paint | None:
@@ -255,6 +296,18 @@ def split_part(part: Part, palette, settings: SplitSettings, colors: set[int] | 
     if dust:
         notes.append("Left out %s without any real volume that the model contained." % ("a loose flake" if dust == 1 else "%d loose flakes" % dust))
     paint = part.surface()
+    found = details.measure(paint)
+    if settings.smallest > 0 and region_ids is None:
+        few = found.thin(settings.smallest)
+        if len(few):
+            notes.append("Painted areas narrower than %.2f mm took the color around them, as you asked. %s." % (
+                settings.smallest, details.words(found.count(few, palette))))
+            paint = details.absorb(paint, found, few)
+            found = details.measure(paint)
+    few = found.thin(details.LINE)
+    if len(few):
+        notes.append("Kept, but narrower than the %.1f mm line of a common nozzle, so a slicer may leave them out, and the tiniest ones may be lost in the split: %s. "
+                     "'Smallest detail' can give them the color around them." % (details.LINE, details.words(found.count(few, palette))))
     rid, info = regions(paint)
     color_area = np.bincount(paint.labels, face_areas(paint.vertices, paint.faces), minlength=len(palette))
 
@@ -271,9 +324,17 @@ def split_part(part: Part, palette, settings: SplitSettings, colors: set[int] | 
         small = [i for i, a in enumerate(np.bincount(rid, area)) if 0 < a < MIN_AREA]
         few = np.isin(key, small)
         if few.any() and not few.all():
-            notes.append("%d painted specks under %.1f mm² are too small to print. They stay with their neighbour."
+            # Too small for a part of their own. They join the largest region of their color, if there is one.
+            notes.append("%d painted specks under %.1f mm² are too small for a part of their own. They belong to the largest part of their color."
                          % (len(np.unique(key[few])), MIN_AREA))
-            key[few] = -1 if (key == -1).any() else int(np.bincount(rid, area).argmax())
+            size = np.bincount(rid, area)
+            for c in np.unique(paint.labels[few]):
+                same = np.unique(key[(paint.labels == c) & ~few])
+                same = same[same >= 0]
+                if len(same):
+                    key[few & (paint.labels == c)] = same[size[same].argmax()]
+                elif (key == -1).any():
+                    key[few & (paint.labels == c)] = -1
     keys, inv = np.unique(key, return_inverse=True)
     size = np.bincount(inv, area)
     order = [int(k) for k in keys[np.argsort(size)]]
@@ -290,8 +351,14 @@ def split_part(part: Part, palette, settings: SplitSettings, colors: set[int] | 
     h = effective_resolution(np.ptp(part.vertices, axis=0), settings.resolution)
     if h > settings.resolution:
         notes.append("The model is large, so cut surfaces use a %.2f mm step." % h)
-    lo, hi = part.vertices.min(0) - 2 * h, part.vertices.max(0) + 2 * h
+    lo, hi = part.vertices.min(0) - 3 * h, part.vertices.max(0) + 3 * h
     solid_index = SurfaceIndex(*to_arrays(solid))
+    skin = None
+    if settings.strategy is not Strategy.DIRECTED:
+        progress(0.03, "Following the painted borders")
+        deep = DEPTH if settings.strategy is Strategy.THROUGH else min(DEPTH, settings.depth)
+        skin = Skin(paint.vertices, paint.faces, key, deep, 3 * h, check)
+    paint_index = SurfaceIndex(paint.vertices, paint.faces)
     left, left_faces = solid, np.ones(len(key), bool)
     pieces: list[tuple[int, m3.Manifold]] = []
     names = {r["id"]: r for r in info}
@@ -307,27 +374,46 @@ def split_part(part: Part, palette, settings: SplitSettings, colors: set[int] | 
         trouble.append(Issue(part.name, "not split", text.rstrip("."), paint.vertices[paint.faces[mine]].mean(1),
                              "Its shape is complete, but it is printed in the color of that neighbour. A finer quality or another method may work."))
 
-    for n, k in enumerate(order):
+    after = []                                  # the faces still there once earlier colors have been cut off
+    for k in order:
+        after.append(left_faces)
+        left_faces = left_faces & (key != k)
+    kept: dict = {}
+
+    def shape(n):
+        """The closed cutter of the n-th color. It does not depend on the cuts before it."""
         check()
-        progress(0.05 + 0.8 * n / len(order), "Cutting %s (%d of %d)" % (palette[label_of(k)].name, n + 1, len(order)))
-        mine = key == k
+        mine, others = key == order[n], after[n] & (key != order[n])
         if settings.strategy is Strategy.DIRECTED:
             cv, cf = _directed_cutter(paint, mine, settings, h, check)
         else:
             cv, cf = _cutter(solid_index, SurfaceIndex(paint.vertices, paint.faces[mine]),
-                             SurfaceIndex(paint.vertices, paint.faces[left_faces & ~mine]), settings, lo, hi, h, check)
+                             SurfaceIndex(paint.vertices, paint.faces[others]), settings, lo, hi, INNER * h, check, kept)
         cutter = from_arrays(cv, cf)
-        if cutter is None and len(cf):
-            skip(k, mine, "%s: the cut surface for this area did not close. It stays with its neighbour.")
-            continue
+        if cutter is not None:
+            # Rebuilt from its arrays so that the looser precision of the simplified
+            # cutter does not spread to the outside of the model.
+            cutter = from_arrays(*to_arrays(cutter.simplify(0.04 * h))) or cutter
+        if skin is not None:
+            own = skin.prisms(mine, LEAN)
+            if not own.is_empty():
+                cutter = own if cutter is None else (cutter - skin.prisms(others)) + own
+        return cutter, len(cf)
+
+    for n, k in enumerate(order):
+        check()
+        progress(0.05 + 0.8 * n / len(order), "Cutting %s (%d of %d)" % (palette[label_of(k)].name, n + 1, len(order)))
+        mine, others = key == k, after[n] & (key != k)
+        cutter, size = shape(n)
         if cutter is None:
-            skip(k, mine, "%s: no solid could be formed for this area. It stays with its neighbour.")
+            skip(k, mine, "%s: the cut surface for this area did not close. It stays with its neighbour." if size else
+                 "%s: no solid could be formed for this area. It stays with its neighbour.")
             continue
-        # Rebuilt from its arrays so that the looser precision of the simplified
-        # cutter does not spread to the outside of the model.
-        cutter = from_arrays(*to_arrays(cutter.simplify(0.04 * h))) or cutter
-        got, rest = (_without_dust(x)[0] for x in _tidy(*left.split(cutter), h))
-        left_faces &= ~mine
+
+        def painted(points, side):
+            d, fid, _ = paint_index.closest(points)
+            return (d < 2e-3) & (mine if side == 0 else others)[fid]
+        got, rest = _tidy(*left.split(cutter), h, painted)
         if got.is_empty():
             skip(k, mine, "%s: this area is too small to cut at this quality. It stays with its neighbour.")
             continue
@@ -350,8 +436,7 @@ def split_part(part: Part, palette, settings: SplitSettings, colors: set[int] | 
         check()
         # Collapse edges shorter than the precision of an STL file. This moves
         # nothing by more than FINISH, and check_split measures the result.
-        fine = _without_dust(s.simplify(FINISH))[0]
-        v, f = to_arrays(fine if not fine.is_empty() else s)
+        v, f = _finished(s)
         if k == -1:
             color = part.color if (paint.labels[~chosen] == part.color).any() else \
                 int(np.bincount(paint.labels[~chosen], area[~chosen]).argmax())
@@ -369,7 +454,7 @@ def split_part(part: Part, palette, settings: SplitSettings, colors: set[int] | 
                           metadata={**part.metadata, "split_from": part.name, "strategy": settings.strategy.value,
                                     "clearance": settings.clearance}))
     progress(1.0, "Split finished")
-    return SplitResult(parts, solid, exact, h, notes, trouble)
+    return SplitResult(parts, solid, exact, h, notes, trouble, paint)
 
 
 def _with_clearance(pieces, gap, h, notes, check):

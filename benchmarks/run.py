@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path[:0] = [os.environ.get("ENGINE") or str(Path(__file__).parents[1] / "src"), str(Path(__file__).parent)]
-from models import all_cases  # noqa: E402
+from models import all_cases, plug_cases  # noqa: E402
 from threemfusion.geometry import assemble as asm  # noqa: E402
 from scipy.spatial import cKDTree  # noqa: E402
 
@@ -141,7 +141,7 @@ def main():
     out, want, seed = Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "", int(sys.argv[3]) if len(sys.argv) > 3 else 1
     want = "" if want == "all" else want
     done = []
-    for make in all_cases(seed):
+    for make in (plug_cases if want.startswith("plug") else all_cases)(seed):
         name = make.__defaults__[-1] if make.__defaults__ and isinstance(make.__defaults__[-1], str) else ""
         if want and name and not any(w in name for w in want.split(",")) and "-" in name:
             continue

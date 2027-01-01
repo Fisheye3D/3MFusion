@@ -33,6 +33,16 @@ src/threemfusion
 | 3D view | VTK through PyVista and pyvistaqt | |
 | Interface | Qt through PySide6 | |
 
+## What makes it fast, and what each part may change
+
+| Part | What it does | Without it |
+| --- | --- | --- |
+| `geometry/native.py` | The inner loops as compiled code (numba), shared between threads. `set_threads` sets how many | Needed |
+| `geometry/gpu.py` | The first surface search on the graphics card (wgpu: Vulkan, DirectX 12 or Metal). Its candidates are measured again by the processor, so the certain places are the same | The processor does it. Measured with 0.6.0: three of four models took longer, one was faster. Any failure of the card leads there too |
+| `io/numbers.py` | Reads the long lists of corners and triangles of a 3MF. Anything unusual is left to the XML parser, so the data is the same to the last bit | The XML parser reads all |
+
+`app/options_panel.py` holds the settings, their defaults and what each one does. Threads and graphics card only change the time, never the places. The installed app keeps its compiled code in `%LOCALAPPDATA%\3MFusion\compiled`, made on each computer for its own processor by `3MFusion --prepare`, which the app starts by itself after the first start.
+
 ## How a painted model is split
 
 1. **Paint to surface.** Slicers store paint as a subdivision tree on each triangle. The trees are expanded and stitched so that neighboring triangles share every vertex. The surface stays exactly where it was.

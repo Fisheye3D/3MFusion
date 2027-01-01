@@ -1,6 +1,7 @@
 """3MF import: core spec, production paths, material colors and slicer paint."""
 from __future__ import annotations
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -10,6 +11,7 @@ import numpy as np
 from ..geometry.surface import build_paint, drop_degenerate
 from ..model import Color, Document, Part, parse_hex
 from .package import ImportError3MF, Package, parse_xml
+from .numbers import read_list
 from .paint_code import PaintCodeError, decode, expand
 
 UNITS = {"micron": 0.001, "millimeter": 1.0, "centimeter": 10.0, "inch": 25.4, "foot": 304.8, "meter": 1000.0}
@@ -58,7 +60,7 @@ class _Object:
         self.components: list = []
 
 
-_BLOCK = re.compile(rb"<(vertices|triangles)>(.*?)</\1>", re.S)
+_BLOCK = re.compile(rb"<(vertices|triangles)>")
 _PLAIN = {b"vertices": ((b'<vertex x="', b'" y="', b'" z="'), np.float64),
           b"triangles": ((b'<triangle v1="', b'" v2="', b'" v3="'), np.int64)}
 
@@ -69,26 +71,40 @@ def _lift_meshes(data: bytes, progress=lambda f: None):
     exactly the usual form are lifted. Everything else stays for the XML parser."""
     lists = []
 
-    def lift(m):
-        progress(m.start() / len(data))
-        words, kind = _PLAIN[m[1]]
-        body, n = m[2], m[2].count(words[0])
-        if n < 1000 or any(body.count(w) != n for w in words[1:]):
-            return m[0]
+    def lift(name, i, e):
+        """The list between two places as an array, or None."""
+        a = read_list(data, i, e, name)
+        if a is not None:
+            return a
+        words, kind = _PLAIN[name]
+        n = data.count(words[0], i, e)
+        if n < 1000 or any(data.count(w, i, e) != n for w in words[1:]):
+            return None
+        body = data[i:e]
         for w in words:
             body = body.replace(w, b" ")
         body = body.replace(b'" />', b" ").replace(b'"/>', b" ")
         if body.translate(None, b"0123456789+-.eE \r\n\t"):
-            return m[0]
+            return None
         try:
             a = np.fromstring(body, kind, sep=" ")
         except (ValueError, DeprecationWarning):
-            return m[0]
-        if len(a) != 3 * n:
-            return m[0]
-        lists.append(a.reshape(-1, 3))
-        return b'<%s lifted="%d"/>' % (m[1], len(lists) - 1)
-    return _BLOCK.sub(lift, data), lists
+            return None
+        return (a.reshape(-1, 3), None) if len(a) == 3 * n else None
+    rest, done, at = [], 0, 0
+    while m := _BLOCK.search(data, at):
+        progress(m.start() / len(data))
+        close = b"</%s>" % m[1]
+        at = data.find(close, m.end())
+        if at < 0:
+            break
+        a = lift(m[1], m.end(), at)
+        at += len(close)
+        if a is not None:
+            lists.append(a)
+            rest += [data[done:m.start()], b'<%s lifted="%d"/>' % (m[1], len(lists) - 1)]
+            done = at
+    return b"".join([*rest, data[done:]]), lists
 
 
 class _ModelFile:
@@ -106,6 +122,21 @@ class _ModelFile:
         unknown: set[str] = set()
         data, lists = _lift_meshes(data, lambda f: progress(0.6 * f))
 
+        def meant(a):
+            """The material and the paint code in the attributes of a triangle."""
+            unknown.update(k for k in a if k in OTHER_PAINT)
+            paint = None
+            for k in PAINT_ATTRS:
+                paint = a.get(k) or paint
+            return (a.get("pid"), a.get("p1"), a.get("p2"), a.get("p3")) if "p1" in a or "pid" in a else None, paint
+
+        def take(sets, rows, which):
+            """The same for a whole list at once."""
+            props, paint = zip(*map(meant, sets))
+            for got, to in ((props, cur.props), (paint, cur.paint)):
+                some = np.array([g is not None for g in got])[which]
+                to.update(zip(rows[some].tolist(), map(got.__getitem__, which[some].tolist())))
+
         def start(tag, a):
             nonlocal cur, group, meta
             t = _local(tag)
@@ -115,16 +146,16 @@ class _ModelFile:
                 i = len(cur.t)
                 cur.t.append((a["v1"], a["v2"], a["v3"]))
                 if len(a) > 3:
-                    if "p1" in a or "pid" in a:
-                        cur.props[i] = (a.get("pid"), a.get("p1"), a.get("p2"), a.get("p3"))
-                    for k in PAINT_ATTRS:
-                        if a.get(k):
-                            cur.paint[i] = a[k]
-                    for k in a:
-                        if k in OTHER_PAINT:
-                            unknown.add(k)
+                    props, paint = meant(a)
+                    if props:
+                        cur.props[i] = props
+                    if paint:
+                        cur.paint[i] = paint
             elif t in ("vertices", "triangles") and "lifted" in a:
-                setattr(cur, "v" if t == "vertices" else "t", lists[int(a["lifted"])])
+                got, more = lists[int(a["lifted"])]
+                setattr(cur, "v" if t == "vertices" else "t", got)
+                if more:
+                    take(*more)
             elif t == "object":
                 cur = _Object(a["id"], a.get("name", ""), a.get("pid"), a.get("pindex"), a.get("type", "model"))
                 self.objects[cur.id] = cur
@@ -178,8 +209,17 @@ class _SlicerInfo:
     def __init__(self, pkg: Package, doc: Document):
         self.colors: list = []
         self.objects: dict[str, dict] = {}      # object id -> {name, extruder, parts, volumes}
+        self.plates: dict[str, list] = {}       # object id -> the plate of each of its copies: {id, name}
         self.assembled: dict[tuple, np.ndarray] = {}    # (object id, None or place in the object) -> 4x4
         self.app = ""
+        self.cuts: list[str] = []               # for each object in order: the number shared by all that came from one cut, or ""
+        if pkg.has("Metadata/cut_information.xml"):
+            txt = pkg.read("Metadata/cut_information.xml").decode("utf-8", "replace")
+            for block in re.split(r"<object\b", txt)[1:]:
+                k = re.search(r'^[^>]*\bid="(\d{1,7})"[^>]*>\s*<cut_id\b[^>]*\bid="(\d{1,20})"', block)
+                if k and 0 < int(k[1]) < 100_000:
+                    self.cuts += [""] * (int(k[1]) - len(self.cuts))
+                    self.cuts[int(k[1]) - 1] = "" if k[2] == "0" else k[2]
         if pkg.has("Metadata/project_settings.config"):
             try:
                 cfg = json.loads(pkg.read("Metadata/project_settings.config").decode("utf-8", "replace"))
@@ -200,11 +240,19 @@ class _SlicerInfo:
                 self._objects(pkg.read(name))
 
     def _objects(self, data: bytes):
-        obj = part = None
+        obj = part = plate = None
 
         def start(tag, a):
-            nonlocal obj, part
-            if tag == "object":
+            nonlocal obj, part, plate
+            if tag == "plate":
+                plate = {"id": "", "name": ""}
+            elif tag == "metadata" and plate is not None:
+                k, v = a.get("key"), a.get("value", "")
+                if k in ("plater_id", "plater_name"):
+                    plate[k[7:]] = v
+                elif k == "object_id":
+                    self.plates.setdefault(v, []).append(plate)     # one entry for each copy, in order
+            elif tag == "object":
                 obj = self.objects[a.get("id", "")] = {"parts": {}, "volumes": []}
                 part = None
             elif tag == "part" and obj is not None:
@@ -233,9 +281,11 @@ class _SlicerInfo:
                     target["subtype"] = "modifier"
 
         def end(tag):
-            nonlocal obj, part
+            nonlocal obj, part, plate
             if tag == "object":
                 obj = None
+            elif tag == "plate":
+                plate = None
             elif tag in ("part", "volume"):
                 part = None
         parse_xml(data, start, end)
@@ -268,9 +318,32 @@ def _assembled_place(slicer: _SlicerInfo, top: str, part: str, inner: np.ndarray
     own = slicer.assembled.get((top, parts.index(part))) if part in parts else None
     if own is None:
         own = inner                         # older files only place the whole object
+    else:
+        out["in_object"] = own.ravel().tolist()     # before the object as a whole was moved: often the place in the original figure
     if whole is not None:
         out["assembled"] = (whole @ own).ravel().tolist()
         out["frame"] = " ".join("%.3f" % x for x in whole[:3, 3])
+    return out
+
+
+def hole_axes(v: np.ndarray, f: np.ndarray, most: int = 6) -> list:
+    """The directions in which a connector can lie, largest flat faces first. Each is given by the middle of both of its ends."""
+    t = v[f]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    area = np.linalg.norm(n, axis=1)
+    n = n[area > 1e-9] / area[area > 1e-9][:, None]
+    area = area[area > 1e-9]
+    found, left = [], np.ones(len(n), bool)
+    while left.any() and len(found) < 400:
+        k = np.flatnonzero(left)[np.argmax(area[left])]
+        same = np.abs(n @ n[k]) > 0.999
+        found.append((float(area[same].sum()), n[k]))
+        left &= ~same
+    out = []
+    mid = (v.min(0) + v.max(0)) / 2
+    for _, d in sorted(found, key=lambda x: -x[0])[:most]:
+        h = (v - mid) @ d
+        out.append(np.array([mid + h.min() * d, mid + h.max() * d]))
     return out
 
 
@@ -282,6 +355,27 @@ def _connectors(doc: Document) -> None:
                if c.metadata["item"] == p.metadata["item"] and re.search(r"-\d+_[AB]$", c.name) and abs(np.linalg.det(p.transform[:3, :3])) > 1e-12}
         if own:
             p.metadata["connectors"] = own
+            m = np.linalg.inv(p.transform)
+            p.metadata["holes"] = {c.name: [(e @ m[:3, :3].T + m[:3, 3]).ravel().tolist() for e in hole_axes(c.vertices, c.faces)]
+                                   for c in doc.cutters if c.metadata["item"] == p.metadata["item"] and c.name in own and len(c.faces) < 50_000}
+
+
+def _cuts(doc: Document, cuts: list) -> None:
+    """Note on each part which cut of the slicer it came from, and which ones are the loose pins that go into its holes.
+    A pin has no holes, is an object of its own, and is small beside the pieces that have them."""
+    alone = {}
+    for p in doc.parts:
+        alone[p.metadata["item"]] = alone.get(p.metadata["item"], 0) + 1
+        k = p.metadata["item"]
+        if isinstance(k, int) and k < len(cuts) and cuts[k]:
+            p.metadata["cut"] = cuts[k]
+    for cut in {p.metadata["cut"] for p in doc.parts if "cut" in p.metadata}:
+        group = [p for p in doc.parts if p.metadata.get("cut") == cut]
+        size = [float(np.ptp(p.vertices, axis=0).max()) for p in group]
+        bodies = [n for p, n in zip(group, size) if "connectors" in p.metadata]
+        for p, n in zip(group, size):
+            if bodies and "connectors" not in p.metadata and alone[p.metadata["item"]] == 1 and n < 0.7 * max(bodies):
+                p.metadata["dowel"] = True
 
 
 PICTURE_FOLDERS = ("auxiliaries/model pictures/", "auxiliaries/profile pictures/")
@@ -488,28 +582,37 @@ def _read(pkg: Package, path: Path, doc: Document, progress) -> None:
         paint = None
         if painted:
             bad = 0
-            cache: dict[str, object] = {}
+            cache: dict[str, int] = {}
             plain = np.ones(len(f), bool)
             leaf_t, leaf_l, leaf_p = [], [], []
-            for k, i in enumerate(painted):
-                if k % 20000 == 0:
-                    within(0.3 * k / len(painted))
-                code = o.paint[i]
-                tree = cache.get(code)
-                if tree is None:
+            color = functools.cache(filament_color)     # filaments get their place in the palette in the order they are met
+            whole, cut = [], {}                         # code -> color of a triangle that is not cut up, else -1; code -> tree
+            which = np.empty(len(painted), np.int64)
+            for k, code in enumerate(map(o.paint.__getitem__, painted)):
+                n = cache.get(code)
+                if n is None:
+                    n = cache[code] = len(whole)
                     try:
                         tree = decode(code)
                     except PaintCodeError:
                         tree, bad = -1, bad + 1
-                    cache[code] = tree
-                if isinstance(tree, int):
-                    if tree > 0:
-                        labels[i] = filament_color(tree)
-                    continue
-                plain[i] = False
-                for t, s in expand(tree, v[f[i]]):
+                    whole.append((color(tree) if tree > 0 else -1) if isinstance(tree, int) else -2)
+                    if whole[-1] == -2:
+                        cut[n] = tree
+                        for _, s in expand(tree, np.eye(3)):
+                            s and color(s)
+                which[k] = n
+            painted, got = np.array(painted), np.array(whole)[which]
+            labels[painted[got >= 0]] = got[got >= 0]
+            todo = np.flatnonzero(got == -2)
+            plain[painted[todo]] = False
+            for n, k in enumerate(todo.tolist()):
+                if n % 20000 == 0:
+                    within(0.3 * n / len(todo))
+                i = int(painted[k])
+                for t, s in expand(cut[int(which[k])], v[f[i]]):
                     leaf_t.append(t)
-                    leaf_l.append(filament_color(s) if s else base)
+                    leaf_l.append(color(s) if s else base)
                     leaf_p.append(i)
             if bad:
                 doc.note("warning", "%d paint codes in '%s' could not be understood. Those triangles use the part's "
@@ -523,10 +626,13 @@ def _read(pkg: Package, path: Path, doc: Document, progress) -> None:
         elif len(np.unique(labels[rows])) > 1 or labels[rows[0]] != base:
             r = rows[good]
             paint = build_paint(v[f[r]], labels[r], r)
-        idx, inv = np.unique(f[rows], return_inverse=True)
+        g = f if len(rows) == len(f) else f[rows]
+        used = np.zeros(len(v), bool)
+        used[g.ravel()] = True
+        idx, inv = np.flatnonzero(used), (np.cumsum(used) - 1)[g]
         doc.parts.append(Part(name=name, vertices=v[idx], faces=inv.reshape(-1, 3), color=int(base), paint=paint,
                               group=group, source=str(path), transform=m.copy(),
-                              metadata={"object_id": o.id, "filament": filament, "item": item, "placed": m.ravel().tolist(), **place}))
+                              metadata={"object_id": o.id, "filament": filament, "item": item, "placed": m.ravel().tolist(), **place, **plate}))
 
     def walk(mf: _ModelFile, oid: str, m, top, group, depth, trail):
         o = mf.objects.get(oid)
@@ -545,6 +651,8 @@ def _read(pkg: Package, path: Path, doc: Document, progress) -> None:
         if slicer.colors[n - 1] is not None:
             filament_color(n)
     hidden = item = 0
+    plate: dict = {}
+    copies: dict = {}
     for item, (oid, p, m, printable) in enumerate(main.items):
         mf = load(p) if p else main
         o = mf.objects.get(oid)
@@ -552,8 +660,12 @@ def _read(pkg: Package, path: Path, doc: Document, progress) -> None:
         built = item / len(main.items)
         tell("Building '%s'" % (info.get("name") or (o.name if o else "") or "object %s" % oid))
         hidden += not printable
+        at = slicer.plates.get(oid, [])[copies.get(oid, 0):][:1]
+        copies[oid] = copies.get(oid, 0) + 1
+        plate = {"plate": at[0]["id"], **({"plate_name": at[0]["name"]} if at[0]["name"] else {})} if at else {}
         walk(mf, oid, m, None, info.get("name") or (o.name if o else "") or "Object %s" % oid, 0, frozenset())
     _connectors(doc)
+    _cuts(doc, slicer.cuts)
     used = doc.used_colors()
     used = sorted(set(used) | {p.color for p in doc.parts})
     remap = np.zeros(max(len(doc.palette), 1), np.int32)

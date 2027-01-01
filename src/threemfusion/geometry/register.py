@@ -15,10 +15,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import copy
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from scipy import fft
-from scipy.ndimage import binary_erosion, distance_transform_edt, maximum_filter
+from scipy.ndimage import binary_erosion, maximum_filter
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
@@ -27,11 +28,13 @@ from scipy.spatial.transform import Rotation
 from .seams import STEP, Outlines
 from .implicit import Cancelled
 from .contact import Field, Rim
-from .nearest import SurfaceIndex
+from .nearest import RAYS, SurfaceIndex
+from . import native
 
 TOLERANCE = 0.35        # mm between two surfaces that still count as mated (print clearance)
 BATCH = 12              # rotations handled in one step
 FACING = -0.8           # cosine between normals that face each other
+_RAYS = RAYS.astype(float)
 
 
 def sample(v, f, count: int, seed: int = 0):
@@ -50,17 +53,23 @@ def sample(v, f, count: int, seed: int = 0):
     return p, n[pick] / (2 * a[pick, None]), total / count
 
 
-def creases(v, f, angle: float = 40.0, spacing: float = 0.5, limit: int = 20000):
-    """Points along the sharp edges. A cut leaves one around its border."""
-    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
-    owner = np.tile(np.arange(len(f)), 3)
-    order = np.lexsort((e[:, 1], e[:, 0]))
-    e, owner = e[order], owner[order]
-    same = np.flatnonzero((e[1:] == e[:-1]).all(1))
+def neighbours(v, f):
+    """Every edge that two triangles share: (its first vertex, its second one, one triangle, the other)."""
+    e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]).astype(np.int64)
+    key = np.minimum(e[:, 0], e[:, 1]) * len(v) + np.maximum(e[:, 0], e[:, 1])
+    order = np.argsort(key, kind="stable")
+    key = key[order]
+    same = np.flatnonzero(key[1:] == key[:-1])
+    return key[same] // len(v), key[same] % len(v), order[same] % len(f), order[same + 1] % len(f)
+
+
+def creases(v, f, beside, angle: float = 40.0, spacing: float = 0.5, limit: int = 20000):
+    """Points along the sharp edges. A cut leaves one around its border. beside: from `neighbours`."""
+    p, q, i, j = beside
     n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
-    sharp = same[np.einsum("ij,ij->i", n[owner[same]], n[owner[same + 1]]) < np.cos(np.radians(angle))]
-    a, b = v[e[sharp, 0]], v[e[sharp, 1]]
+    sharp = np.einsum("ij,ij->i", n[i], n[j]) < np.cos(np.radians(angle))
+    a, b = v[p[sharp]], v[q[sharp]]
     k = np.maximum(np.ceil(np.linalg.norm(b - a, axis=1) / spacing), 1).astype(int)
     if k.sum() == 0:
         return np.zeros((0, 3))
@@ -72,31 +81,12 @@ def creases(v, f, angle: float = 40.0, spacing: float = 0.5, limit: int = 20000)
     return p
 
 
-def cover(v, f, gap: float = 1.0):
-    """Points so close together that every spot of the surface has one within `gap` mm."""
-    t = v[f]
-    m = np.ceil(np.linalg.norm(t - np.roll(t, 1, 1), axis=2).max(1) / gap).astype(int)
-    out = [t[m <= 1].mean(1)]
-    for k in np.unique(m[m > 1]):
-        a, b = np.meshgrid(np.arange(k + 1), np.arange(k + 1), indexing="ij")
-        a, b = a[a + b <= k] / k, b[a + b <= k] / k
-        out.append((np.stack([a, b, 1 - a - b], 1) @ t[m == k]).reshape(-1, 3))
-    p = np.concatenate(out)
-    _, i = np.unique(np.floor(p * 2).astype(np.int64) @ np.array([1 << 40, 1 << 20, 1]), return_index=True)
-    return p[i]
-
-
-def flats(v, f, least: float = 4.0, limit: int = 16):
+def flats(v, f, beside, least: float = 4.0, limit: int = 16):
     """The largest flat faces: [(area, normal, middle)]."""
     n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
     a = np.linalg.norm(n, axis=1) / 2
     n /= np.maximum(2 * a[:, None], 1e-30)
-    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
-    owner = np.tile(np.arange(len(f)), 3)
-    order = np.lexsort((e[:, 1], e[:, 0]))
-    e, owner = e[order], owner[order]
-    same = np.flatnonzero((e[1:] == e[:-1]).all(1))
-    i, j = owner[same], owner[same + 1]
+    i, j = beside[2:]
     # Slivers have no reliable direction, so they never keep a face from growing.
     level = (np.einsum("ij,ij->i", n[i], n[j]) > np.cos(np.radians(0.7))) | (np.minimum(a[i], a[j]) < 1e-5)
     _, of = connected_components(coo_matrix((np.ones(level.sum()), (i[level], j[level])), (len(f), len(f))), directed=False)
@@ -124,12 +114,16 @@ class Piece:
         self.area = float(np.linalg.norm(cross, axis=1).sum() / 2)
         self.volume = abs(float(np.einsum("ij,ij->i", t[:, 0], cross).sum() / 6))
         self.p, self.n, self.w = sample(self.v, self.f, int(np.clip(self.area * 5, 4000, 30000)))
-        self.edges = creases(self.v, self.f)
-        self.cover = cover(self.v, self.f)
-        self.flats = flats(self.v, self.f)
-        self.rim = Rim(self.v, self.f, self.index)
+        beside = neighbours(self.v, self.f)
+        self.edges = creases(self.v, self.f, beside)
+        self.tree = native.Triangles(c, self.index.f, self.index.normals, self.index.origin)
+        self.flats = flats(self.v, self.f, beside)
+        self.rim = Rim(self.v, self.f, self._nearest)
         self.lo, self.hi = (self.v.min(0), self.v.max(0)) if len(self.v) else (np.zeros(3), np.zeros(3))
         self._outline = None
+
+    def _nearest(self, q, reach):
+        return _closest(native.Scene([self.tree], [np.eye(4)], [np.eye(4)], [self.v.min(0)], [self.v.max(0)]), q, reach)[:2]
 
     @property
     def outline(self) -> Outlines:
@@ -142,17 +136,6 @@ def _move(m, p):
     return p @ m[:3, :3].T + m[:3, 3]
 
 
-class _Merged:
-    """Several surfaces in one search tree, so that a query costs one call."""
-
-    def __init__(self, items):
-        self.v = np.concatenate([_move(m, i.v + i.origin) for i, m in items])
-        start = np.cumsum([0] + [len(i.v) for i, _ in items[:-1]])
-        self.f = np.concatenate([i.f + s for (i, _), s in zip(items, start)])
-        self.normals = np.concatenate([i.normals @ m[:3, :3].T for i, m in items])
-        self.index = SurfaceIndex(self.v, self.f, compact=True, normals=self.normals)
-
-
 class Shape:
     """A rigid group of parts: pieces, each with its motion."""
 
@@ -161,7 +144,7 @@ class Shape:
         self.lo, self.hi, self.area = np.full(3, np.inf), np.full(3, -np.inf), 0.0
         self.p, self.n, self.edges, self.w = np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0)
         self.owner = np.zeros(0, int)               # which piece each point is on
-        self._trees: list = []                      # (index, motion, back motion, lo, hi)
+        self._trees: list = []                      # (search tree, motion, back motion, lo, hi)
         pieces = list(pieces)
         for q, m in zip(pieces, [np.eye(4)] * len(pieces) if motions is None else motions):
             self.add(q, np.asarray(m, float))
@@ -170,10 +153,10 @@ class Shape:
         """Put one more piece into the group. Faces that mate inside it are taken."""
         c = _move(m, np.array([[x, y, z] for x in (q.lo[0], q.hi[0]) for y in (q.lo[1], q.hi[1]) for z in (q.lo[2], q.hi[2])]))
         p, n, e = _move(m, q.p), q.n @ m[:3, :3].T, _move(m, q.edges)
-        tree = (q.index, m, np.linalg.inv(m), c.min(0), c.max(0))
+        tree = (q.tree, m, np.linalg.inv(m), c.min(0), c.max(0))
         if self.pieces:
-            free, keep = self._free(self._trees, p, n, e)
-            mine, held = self._free([tree], self.p, self.n, self.edges)
+            free, keep = self._free(self.scene, p, n, e)
+            mine, held = self._free(native.Scene(*([x] for x in (tree[0], tree[2], tree[1], tree[3], tree[4]))), self.p, self.n, self.edges)
             p, n, e = p[free], n[free], e[keep]
             self.p, self.n, self.w, self.edges, self.owner = self.p[mine], self.n[mine], self.w[mine], self.edges[held], self.owner[mine]
         self.p, self.n = np.concatenate([self.p, p]), np.concatenate([self.n, n])
@@ -184,15 +167,38 @@ class Shape:
         self.back.append(tree[2])
         self.box.append(tree[3:])
         self._trees.append(tree)
-        if len(self._trees) > 4:
-            t = _Merged([(i, k) for i, k, *_ in self._trees])
-            self._trees = [(t.index, np.eye(4), np.eye(4), t.v.min(0), t.v.max(0))]
+        self._scene = None
         self.lo, self.hi = np.minimum(self.lo, tree[3]), np.maximum(self.hi, tree[4])
         self.centre = (self.lo + self.hi) / 2
         self.radius = float(np.linalg.norm(self.hi - self.lo) / 2)
         self.area += q.area
-        self.tree = cKDTree(self.edges) if len(self.edges) else None
-        self._field, self._fields, self._whole, self._lines, self._flats = None, {}, None, None, None
+        self._fields, self._whole, self._lines, self._flats, self._border, self._near = {}, None, None, None, None, None
+
+    @property
+    def scene(self) -> native.Scene:
+        if self._scene is None:
+            t, m, b, lo, hi = zip(*self._trees)
+            self._scene = native.Scene(t, b, m, lo, hi)
+        return self._scene
+
+    def ready(self) -> "Shape":
+        """Prepare what several threads are about to ask for."""
+        self.scene, self.border, self.near, self.lines()
+        return self
+
+    @property
+    def border(self) -> native.Points:
+        """The points along its sharp edges, ready to be searched."""
+        if self._border is None:
+            self._border = native.Points(self.edges)
+        return self._border
+
+    @property
+    def near(self) -> native.Points:
+        """Its surface points, ready to be searched."""
+        if self._near is None:
+            self._near = native.Points(self.p)
+        return self._near
 
     def newest(self, start: int) -> "Shape":
         """The same group, but offering only the free surfaces of the pieces from `start` on."""
@@ -204,7 +210,7 @@ class Shape:
         s.p, s.n, s.w, s.owner = self.p[i], self.n[i], self.w[i], self.owner[i]
         if len(s.p):                                # there is nothing to find anywhere else
             s.lo, s.hi = np.maximum(self.lo, s.p.min(0) - 4), np.minimum(self.hi, s.p.max(0) + 4)
-        s._field, s._flats, s._whole = None, None, self._whole or self
+        s._near, s._flats, s._whole = None, None, self._whole or self
         return s
 
     def field(self, h: float):
@@ -221,7 +227,7 @@ class Shape:
         s, i = copy.copy(self), ((self.p - point) ** 2).sum(1) < reach ** 2
         s.p, s.n, s.w, s.owner = self.p[i], self.n[i], self.w[i], self.owner[i]
         s.lo, s.hi = np.maximum(self.lo, point - reach), np.minimum(self.hi, point + reach)
-        s.centre, s._field, s._flats, s._whole = (s.lo + s.hi) / 2, None, None, self._whole or self
+        s.centre, s._near, s._flats, s._whole = (s.lo + s.hi) / 2, None, None, self._whole or self
         return s
 
     def lines(self):
@@ -262,67 +268,35 @@ class Shape:
         return sorted((x for x, ok in zip(out, free) if ok), key=lambda x: -x[0])
 
     @staticmethod
-    def _free(trees, p, n, e):
-        d, fn, _ = _closest(trees, p, 2 * TOLERANCE)
-        return (~((d < TOLERANCE) & (np.einsum("ij,ij->i", n, fn) < FACING)), _closest(trees, e, 2 * TOLERANCE)[0] > TOLERANCE)
+    def _free(scene, p, n, e):
+        d, fn, _ = _closest(scene, p, TOLERANCE)
+        return ~((d < TOLERANCE) & (np.einsum("ij,ij->i", n, fn) < FACING)), _closest(scene, e, 1.01 * TOLERANCE)[0] > TOLERANCE
 
-    def closest(self, q, reach: float = 1e9):
-        """(distance, normal there, closest point). Beyond `reach` the distance is only known to be larger."""
-        if reach > 50 or len(q) < 2000:
-            return _closest(self._trees, q, reach)
-        # Most points are far from everything, and those cost the most time. A rough grid of distances sorts them out.
-        i = np.flatnonzero(self._least(q) <= reach)
-        d, n, p = np.full(len(q), 1e9), np.zeros((len(q), 3)), np.array(q, float)
-        if len(i):
-            d[i], n[i], p[i] = _closest(self._trees, q[i], reach)
-        return d, n, p
-
-    def _least(self, q):
-        """A distance that the surface surely keeps from each point."""
-        if self._field is None:
-            c = max(1.0, float((self.hi - self.lo).max()) / 150)
-            size = np.ceil((self.hi - self.lo) / c).astype(int) + 13
-            start = self.lo - 6 * c
-            free = np.ones(size, bool)
-            for piece, m in zip(self.pieces, self.motions):
-                i = np.clip(np.floor((_move(m, piece.cover) - start) / c).astype(int), 0, size - 1)
-                free[i[:, 0], i[:, 1], i[:, 2]] = False
-            self._field = (c, start, size, (distance_transform_edt(free) * c - 1.74 * c - 2.0).astype(np.float32))
-        c, start, size, field = self._field
-        i = np.floor((q - start) / c).astype(int)
-        inner = ((i >= 0) & (i < size)).all(1)
-        i = np.clip(i, 0, size - 1)
-        # Outside the grid the point is at least six cells from the box; the nearest cell gives no more than that away.
-        return np.where(inner, field[i[:, 0], i[:, 1], i[:, 2]], 0.0)
+    def closest(self, q, reach: float = 1e8):
+        """(distance, normal there, closest point). Beyond `reach` the distance is 1e9."""
+        return _closest(self.scene, q, reach)
 
     def inside(self, q, votes: int = 3):
-        out = np.zeros(len(q), bool)
-        for piece, back, (lo, hi) in zip(self.pieces, self.back, self.box):
-            i = np.flatnonzero(((q > lo) & (q < hi)).all(1) & ~out)
-            if len(i):
-                out[i] = piece.index.inside(_move(back, q[i]), votes)
+        q, out = np.ascontiguousarray(np.asarray(q, float)), np.zeros(len(q), bool)
+        native.shared(lambda s: native._inside(*self.scene.args, q, _RAYS, votes, out, *s), native.spans(len(q), 2000))
         return out
 
 
-def _closest(trees, q, reach):
-    best = np.full(len(q), 1e9)
-    normal, point = np.zeros((len(q), 3)), np.array(q, float)
-    if len(trees) > 2 and len(q):               # the nearest part first, so that the others have few points left to answer for
-        c = (q.min(0) + q.max(0)) / 2
-        trees = sorted(trees, key=lambda t: float((np.maximum(np.maximum(t[3] - c, c - t[4]), 0) ** 2).sum()))
-    for index, m, back, lo, hi in trees:
-        r = np.minimum(best, reach)[:, None]
-        i = np.flatnonzero(((q > lo - r) & (q < hi + r)).all(1))
-        if len(i) == 0:
-            continue
-        local = _move(back, q[i])
-        d, fid, vec = index.closest(local, exact=False)
-        better = d < best[i]
-        j = i[better]
-        best[j] = d[better]
-        normal[j] = index.normals[fid[better]] @ m[:3, :3].T
-        point[j] = _move(m, (local + vec)[better])
-    return best, normal, point
+def _closest(scene, q, reach):
+    q = np.ascontiguousarray(np.asarray(q, float).reshape(-1, 3))
+    d, n, p = np.full(len(q), 1e9), np.zeros((len(q), 3)), q.copy()
+    native.shared(lambda s: native._closest(*scene.args, q, float(reach), d, n, p, *s), native.spans(len(q), 1500))
+    return d, n, p
+
+
+@lru_cache(4096)
+def _pick(seed: int, n: int, count: int):
+    """The same random choice every time."""
+    return np.random.default_rng(seed).permutation(n)[:count]
+
+
+def _tables(points: native.Points):
+    return points.items, points.start, points.box, points.parts
 
 
 @dataclass
@@ -334,6 +308,7 @@ class Fit:
     overlap: float = 0.0        # mm3 inside the fixed shape beyond the tolerance
     gap: float = 0.0            # mean distance over the mated area
     fade: float = 0.0           # how much more would touch at twice the distance: 0 for faces made for each other
+    grows: float = 1.0          # how much more at three times the distance than at twice. Near 0 with a large fade: a loose plug
     lock: float = 0.0           # 1 when the mating faces keep the part from sliding, 0.5 for a flat contact or a corner
     seam: float = 0.0           # share of the mating border that meets a border of the other part
     flow: float = 0.0           # for a flat contact: how surely the outside runs on across its seam, from 0 to 1
@@ -554,77 +529,16 @@ def _solve(p, d, n, w, centre, turn: bool):
     return m
 
 
-def refine(fixed: Shape, moving: Shape, matrix: np.ndarray, reach: float, turn: bool = True, steps: int = 40,
-           points: int = 8000):
+def refine(fixed: Shape, moving: Shape, matrix: np.ndarray, reach: float, steps: int = 40, points: int = 8000):
     """Settle the mating surfaces onto each other. Only facing surfaces pull;
     sharp borders pull towards each other, which places flat cuts."""
-    pick = np.random.default_rng(2).permutation(len(moving.p))[:points]
-    p0, n0, w0 = moving.p[pick], moving.n[pick], moving.w[pick]
-    e0 = moving.edges[np.random.default_rng(3).permutation(len(moving.edges))[:3000]]
-    tree = fixed.tree
-    m = matrix.copy()
-    every = p0, n0, w0, e0
-    for s in range(steps):
-        r = max(reach * (0.82 ** s), 0.25)
-        if s % 6 == 0:                          # in between, points far from any contact are left out
-            p0, n0, w0, e0 = every
-        p, n = p0 @ m[:3, :3].T + m[:3, 3], n0 @ m[:3, :3].T
-        near = ((p > fixed.lo - r) & (p < fixed.hi + r)).all(1)
-        if near.sum() < 20:
-            return m
-        p, n, w = p[near], n[near], w0[near]
-        d, fn, q = fixed.closest(p, r)
-        hold = np.flatnonzero(near)[d < 1.6 * r + 0.3]
-        p0, n0, w0 = p0[hold], n0[hold], w0[hold]
-        ok = (d < r) & (np.einsum("ij,ij->i", n, fn) < -0.6)
-        if ok.sum() < 12:
-            return m
-        p, fn, q, w = p[ok], fn[ok], q[ok], w[ok] * (1 - (d[ok] / r) ** 2) ** 2
-        P, D, N, W = [p], [np.einsum("ij,ij->i", q - p, fn)], [fn], [w]
-        if tree is not None and len(e0):
-            e = e0 @ m[:3, :3].T + m[:3, 3]
-            de, ie = tree.query(e, distance_upper_bound=1.6 * r + 0.3)
-            hit = de < r
-            e0 = e0[np.isfinite(de)]
-            if hit.sum() > 10:
-                e, t, we = e[hit], fixed.edges[ie[hit]], (1 - (de[hit] / r) ** 2) ** 2
-                we *= 0.25 * w.sum() / max(we.sum(), 1e-9)
-                for a in np.eye(3):
-                    P.append(e)
-                    D.append((t - e) @ a)
-                    N.append(np.broadcast_to(a, e.shape))
-                    W.append(we)
-        P, D, N, W = np.concatenate(P), np.concatenate(D), np.concatenate(N), np.concatenate(W)
-        step = _solve(P, D, N, W, p.mean(0), turn)
-        m = step @ m
-        if r <= 0.25 and np.abs(step - np.eye(4)).max() < 5e-5:
-            break
+    pick = _pick(2, len(moving.p), points)
+    e0 = moving.edges[_pick(3, len(moving.edges), 3000)]
+    m = np.array(matrix, float)
+    native._settle(*fixed.scene.args, fixed.lo, fixed.hi, moving.p[pick], moving.n[pick], moving.w[pick], e0, *_tables(fixed.border), m, float(reach), steps, True)
     u, _, vt = np.linalg.svd(m[:3, :3])         # rounding must not turn into scaling
     m[:3, :3] = u @ vt
     return m
-
-
-def _lock(n, w) -> float:
-    """1 when the mating faces keep the part from sliding any way, less for a
-    plain flat contact: two flat faces meet by chance, a relief hardly ever."""
-    if len(n) < 4:
-        return 0.5
-    return 0.5 + 0.5 * min(float(np.linalg.eigvalsh((n * w[:, None]).T @ n / w.sum())[0]) / 0.02, 1.0)
-
-
-def glance(fixed: Shape, moving: Shape, matrix: np.ndarray, points: int = 2500, tolerance: float = 1.0) -> float:
-    """A quick score to sort roughly settled poses. measure() has the last word."""
-    pick = np.random.default_rng(4).permutation(len(moving.p))[:points]
-    p, n = _move(matrix, moving.p[pick]), moving.n[pick] @ matrix[:3, :3].T
-    w = moving.w[pick] * len(moving.p) / len(pick)
-    near = ((p > fixed.lo - tolerance) & (p < fixed.hi + tolerance)).all(1)
-    if not near.any():
-        return 0.0
-    p, n, w = p[near], n[near], w[near]
-    d, fn, _ = fixed.closest(p, 4 * tolerance)
-    ok = (d < tolerance) & (np.einsum("ij,ij->i", n, fn) < FACING)
-    deep = fixed.inside(p, 1) & (d > tolerance)
-    return float((w[ok] * (1 - d[ok] / tolerance)).sum() * _lock(n[ok], w[ok]) - (w[deep] * np.minimum(d[deep], 4 * tolerance)).sum())
 
 
 def swallowed(fixed: Shape, moving: Shape, matrix: np.ndarray, tolerance: float = TOLERANCE) -> float:
@@ -633,83 +547,42 @@ def swallowed(fixed: Shape, moving: Shape, matrix: np.ndarray, tolerance: float 
     back = np.linalg.inv(matrix)
     p = _move(back, fixed.p)
     near = np.flatnonzero(((p > moving.lo) & (p < moving.hi)).all(1))
-    if len(near) == 0:
+    if not len(near):
         return 0.0
-    pick = near[np.random.default_rng(5).permutation(len(near))[:20000]]
-    pick = pick[moving.inside(p[pick], 1)]
-    pick = pick[moving.inside(p[pick])]
-    if len(pick) == 0:
-        return 0.0
-    d = moving.closest(p[pick])[0]
-    w = fixed.w[pick] * max(len(near) / 20000, 1.0)
-    return float((w * d)[d > tolerance].sum())
+    near, each = near[_pick(5, len(near), 20000)], max(len(near) / 20000, 1.0)
+    p, w = fixed.p[near], fixed.w[near]
+
+    def part(s):
+        out = np.zeros(1)
+        native._sunk(*moving.scene.args, moving.lo, moving.hi, p, w, back, tolerance, _RAYS, out, *s)
+        return out[0]
+    return float(sum(native.shared(part, native.spans(len(p), 1000)))) * each
 
 
 def settle(fixed: Shape, moving: Shape, matrices, reach: float, steps: int, points: int, look_at: int, tolerance: float = 1.0):
-    """refine() and glance() in a short form for many poses at once: (scores, matrices).
-
-    All poses share every query, which keeps all processor cores busy."""
+    """refine() in a short form for many poses at once, and a quick score to sort them: (scores, matrices).
+    measure() has the last word."""
     m = np.array(matrices, float)
     k = len(m)
     if k == 0:
         return np.zeros(0), m
-    pick = np.random.default_rng(2).permutation(len(moving.p))[:points]
-    p0, n0, w0 = moving.p[pick], moving.n[pick], moving.w[pick]
-    e0 = moving.edges[np.random.default_rng(3).permutation(len(moving.edges))[:points // 2]]
-    tree = fixed.tree if len(e0) else None
+    scene, box = fixed.scene.args, (fixed.lo, fixed.hi)
+    pick, ends = _pick(2, len(moving.p), points), _pick(3, len(moving.edges), points // 2)
+    see = _pick(4, len(moving.p), look_at)
+    first = moving.p[pick], moving.n[pick], moving.w[pick], moving.edges[ends], *_tables(fixed.border)
+    last = moving.p[see], moving.n[see], moving.w[see] * len(moving.p) / max(len(see), 1)
+    held, sunk, spread = np.zeros((k, 3)), np.zeros(k), np.zeros((k, 3, 3))
 
-    def look(p, r):
-        """Distance, normal and nearest point for the points close enough to matter."""
-        flat = p.reshape(-1, 3)
-        near = np.flatnonzero(((flat > fixed.lo - r) & (flat < fixed.hi + r)).all(1))
-        d, fn, q = np.full(len(flat), 1e9), np.zeros_like(flat), flat.copy()
-        if len(near):
-            d[near], fn[near], q[near] = fixed.closest(flat[near], r)
-        return d.reshape(p.shape[:2]), fn.reshape(p.shape), q.reshape(p.shape)
-    for s in range(steps):
-        r = max(reach * (0.82 ** s), 0.25)
-        turn = np.swapaxes(m[:, :3, :3], 1, 2)
-        p, n = p0 @ turn + m[:, None, :3, 3], n0 @ turn
-        d, fn, q = look(p, r)
-        ok = (d < r) & (np.einsum("kij,kij->ki", n, fn) < -0.6)
-        go = ok.sum(1) >= 12
-        w = np.where(ok, w0 * (1 - np.minimum(d / r, 1) ** 2) ** 2, 0)
-        c = (p * ok[..., None]).sum(1) / np.maximum(ok.sum(1), 1)[:, None]
-        j = np.concatenate([np.cross(p - c[:, None], fn), fn], 2)
-        jw = np.swapaxes(j * w[..., None], 1, 2)
-        a, b = jw @ j, np.einsum("kin,kn->ki", jw, np.einsum("kij,kij->ki", q - p, fn))
-        if tree is not None:
-            e = e0 @ turn + m[:, None, :3, 3]
-            de, ie = tree.query(e.reshape(-1, 3), distance_upper_bound=r, workers=-1)
-            hit = np.isfinite(de)
-            t = np.where(hit[:, None], fixed.edges[np.minimum(ie, len(fixed.edges) - 1)], 0).reshape(e.shape)
-            hit = hit.reshape(k, -1)
-            we = np.where(hit, (1 - np.minimum(de.reshape(k, -1) / r, 1) ** 2) ** 2, 0)
-            we *= (0.25 * w.sum(1) / np.maximum(we.sum(1), 1e-9) * (hit.sum(1) > 10))[:, None]
-            for axis in np.eye(3):
-                j = np.concatenate([np.cross(e - c[:, None], axis), np.broadcast_to(axis, e.shape)], 2)
-                jw = np.swapaxes(j * we[..., None], 1, 2)
-                a += jw @ j
-                b += np.einsum("kin,kn->ki", jw, (t - e) @ axis)
-        a += np.eye(6) * np.maximum(1e-4 * np.trace(a, axis1=1, axis2=2) / 6, 1e-12)[:, None, None]
-        x = np.linalg.solve(a, b[..., None])[..., 0] * go[:, None]
-        rot = Rotation.from_rotvec(np.clip(x[:, :3], -0.2, 0.2)).as_matrix()
-        m[:, :3, 3] = np.einsum("kij,kj->ki", rot, m[:, :3, 3] - c) + c + x[:, 3:]
-        m[:, :3, :3] = rot @ m[:, :3, :3]
-    u, _, vt = np.linalg.svd(m[:, :3, :3])
-    m[:, :3, :3] = u @ vt
-    pick = np.random.default_rng(4).permutation(len(moving.p))[:look_at]
-    turn = np.swapaxes(m[:, :3, :3], 1, 2)
-    p, n, w = moving.p[pick] @ turn + m[:, None, :3, 3], moving.n[pick] @ turn, moving.w[pick] * len(moving.p) / len(pick)
-    d, fn, _ = look(p, 4 * tolerance)
-    ok = (d < tolerance) & (np.einsum("kij,kij->ki", n, fn) < FACING)
-    far = np.flatnonzero(((d > tolerance) & (p > fixed.lo).all(2) & (p < fixed.hi).all(2)).ravel())
-    deep = np.zeros(d.size, bool)
-    deep[far] = fixed.inside(p.reshape(-1, 3)[far], 1)
-    deep = deep.reshape(d.shape)
-    score = [(w[o] * (1 - x[o] / tolerance)).sum() * _lock(q[o], w[o]) - (w[z] * np.minimum(x[z], 4 * tolerance)).sum()
-             for o, x, q, z in zip(ok, d, n, deep)]
-    return np.array(score), m
+    def some(s):
+        a, b = s
+        native._settle_many(*scene, *box, *first, m, float(reach), steps, a, b)
+        u, _, vt = np.linalg.svd(m[a:b, :3, :3])
+        m[a:b, :3, :3] = u @ vt
+        native._score_many(*scene, *box, *last, m, tolerance, FACING, _RAYS, held, sunk, spread, a, b)
+    native.shared(some, native.spans(k, 1))
+    least = np.linalg.eigvalsh(spread / np.maximum(held[:, 1], 1e-300)[:, None, None])[:, 0]
+    lock = np.where(held[:, 2] < 4, 0.5, 0.5 + 0.5 * np.minimum(least / 0.02, 1))
+    return held[:, 0] * lock - sunk, m
 
 
 def turns_freely(fixed: Shape, moving: Shape, matrix: np.ndarray) -> bool:
@@ -817,36 +690,42 @@ def _flow(fixed: Shape, moving: Shape, matrix, seam: float) -> float:
     return float(max(0.85 * runs + 0.15 * exact, 0.9 * whole))
 
 
+def glance(fixed: Shape, moving: Shape, matrix: np.ndarray, pick: np.ndarray) -> tuple[float, float]:
+    """Contact and overlap from a few points only, to choose among many nearby positions before measuring."""
+    sums, touch = np.zeros(5), np.zeros(len(pick), bool)
+    native._gauge(*fixed.scene.args, fixed.lo, fixed.hi, moving.p[pick], moving.n[pick], moving.w[pick], np.ascontiguousarray(matrix, float),
+                  TOLERANCE, FACING, _RAYS, touch, sums, np.zeros((3, 3)), 0, len(pick))
+    more = moving.w.sum() / max(moving.w[pick].sum(), 1e-9)
+    return float(sums[0] * more), float(sums[4] * more)
+
+
 def measure(fixed: Shape, moving: Shape, matrix: np.ndarray, tolerance: float = TOLERANCE) -> Fit:
-    p, n = moving.p @ matrix[:3, :3].T + matrix[:3, 3], moving.n @ matrix[:3, :3].T
+    matrix = np.ascontiguousarray(np.asarray(matrix, float))
     r = Fit(matrix)
-    near = ((p > fixed.lo - 1) & (p < fixed.hi + 1)).all(1)
-    if not near.any():
-        return r
-    d, fn, _ = fixed.closest(p[near], 3.0)
-    face = np.einsum("ij,ij->i", n[near], fn)
-    ok = (d < tolerance) & (face < FACING)
-    w = moving.w[near]
-    r.area = float(w[ok].sum())
-    r.fade = float(w[(d < 2 * tolerance) & (face < FACING)].sum() / max(r.area, 1e-9)) - 1
+    scene, box, touch = fixed.scene.args, (fixed.lo, fixed.hi), np.zeros(len(moving.p), bool)
+
+    def part(s):
+        sums, spread = np.zeros(5), np.zeros((3, 3))
+        native._gauge(*scene, *box, moving.p, moving.n, moving.w, matrix, tolerance, FACING, _RAYS, touch, sums, spread, *s)
+        return sums, spread
+    sums, spread = (sum(x) for x in zip(*native.shared(part, native.spans(len(moving.p), 2000))))
+    r.area, r.overlap = float(sums[0]), float(sums[4])      # skin under the surface: a close upper guess of volume
+    r.fade = float(sums[1] / max(r.area, 1e-9)) - 1
+    if r.fade > 0.15 and r.area > 150 and tolerance == TOLERANCE:
+        # A ball on a table touches more and more the further one reaches. A peg in a hole that leaves it room is enclosed,
+        # so once the gap is bridged nothing is added: 0.03 for an arm with half a millimetre of play.
+        r.grows = measure(fixed, moving, matrix, 3 * tolerance).area / max(float(sums[1]), 1e-9) - 1
     r.share = r.area / max(moving.area, 1e-9)
-    r.gap = float(np.average(d[ok], weights=w[ok])) if ok.any() else 0.0
-    if ok.sum() > 3:
-        e = np.linalg.eigvalsh((n[near][ok] * w[ok, None]).T @ n[near][ok] / w[ok].sum())
-        r.spread = float(1 - e[-1])
-    inside = np.flatnonzero(d > tolerance)
-    inside = inside[fixed.inside(p[near][inside], 1)]       # one ray sorts out nearly all, three decide on the rest
-    inside = inside[fixed.inside(p[near][inside])]
-    deep = inside[d[inside] > 2.9]
-    d[deep] = fixed.closest(p[near][deep])[0]
-    r.overlap = float((w[inside] * d[inside]).sum())        # skin under the surface: a close upper guess of volume
-    if len(moving.edges) and len(fixed.edges) and ok.any():
-        e = moving.edges @ matrix[:3, :3].T + matrix[:3, 3]
-        q = cKDTree(p[near][ok]).query(e, distance_upper_bound=1.0)[0]
-        rim = e[np.isfinite(q)]
-        if len(rim) > 10:
-            r.seam = float((fixed.tree.query(rim)[0] < 0.5).mean())
-    r.lock = _lock(n[near][ok], w[ok])
+    r.gap = float(sums[2] / r.area) if r.area > 0 else 0.0
+    if sums[3] > 3:
+        e = np.linalg.eigvalsh(spread / r.area)
+        r.spread, r.lock = float(1 - e[-1]), 0.5 + 0.5 * min(float(e[0]) / 0.02, 1.0)
+    else:
+        r.lock = 0.5
+    if len(moving.edges) and len(fixed.edges) and r.area > 0:
+        rim, met = native._border(*_tables(moving.near), moving.near.order, touch, moving.edges, matrix, *_tables(fixed.border), 1.0, 0.5)
+        if rim > 10:
+            r.seam = met / rim
     # A flat face lies on any other flat face, so there the outline has to tell, and a large area says little.
     flat = min(max((0.75 - r.lock) / 0.2, 0), 1)
     if flat and r.area > 0:

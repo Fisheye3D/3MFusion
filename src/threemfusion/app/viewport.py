@@ -11,6 +11,20 @@ from ..geometry.nearest import SurfaceIndex
 from ..model import Color, Part
 
 
+# What dragging does: (name, explanation, {(button, with Shift): action})
+_L, _M, _R = Qt.LeftButton, Qt.MiddleButton, Qt.RightButton
+MICE = {
+    "3mfusion": ("3MFusion", "Left button: turn. Middle button, or Shift and left button: move. Right button: zoom.",
+                 {(_L, False): "turn", (_L, True): "move", (_M, False): "move", (_M, True): "move", (_R, False): "zoom", (_R, True): "zoom"}),
+    "slicer": ("Like Bambu and Orca", "Left button: turn. Right or middle button: move. Wheel: zoom.",
+               {(_L, False): "turn", (_L, True): "move", (_M, False): "move", (_M, True): "move", (_R, False): "move", (_R, True): "move"}),
+    "swapped": ("Left moves, right turns", "Left or middle button: move. Right button: turn. Wheel: zoom.",
+                {(_L, False): "move", (_L, True): "move", (_M, False): "move", (_M, True): "move", (_R, False): "turn", (_R, True): "turn"}),
+    "blender": ("Like Blender", "Middle button: turn. Shift and middle button: move. Right button: zoom. The left button only selects.",
+                {(_M, False): "turn", (_M, True): "move", (_R, False): "zoom", (_R, True): "zoom"}),
+}
+
+
 class Viewport(QWidget):
     clicked = Signal(int, int, object, bool)        # part, surface face, point, extend selection
     clicked_empty = Signal()
@@ -33,6 +47,8 @@ class Viewport(QWidget):
         self.shift: dict[int, np.ndarray] = {}  # row -> extra offset on screen, to show a way in
         self.brush = False
         self.through: set = set()               # rows that clicks pass through
+        self.mouse, self.upright, self.wheel_reversed, self.zoom_to_mouse, self.turn_speed, self.zoom_speed = "3mfusion", False, False, False, 1.0, 1.0
+        self._drag = None                       # [button, what it does, last place of the mouse]
         self._press = None
         self._path: list = []
         self._brush_part = -1
@@ -177,6 +193,91 @@ class Viewport(QWidget):
         d = np.array(cam.position) - np.array(cam.focal_point)
         return d / np.linalg.norm(d)
 
+    # Moving the view ------------------------------------------------------
+    def turn_view(self, dx: float, dy: float):
+        """Turn as if the model was dragged by dx and dy pixels."""
+        cam, w, h = self.pl.camera, max(self.pl.width(), 1), max(self.pl.height(), 1)
+        left, tip = -200 * self.turn_speed * dx / w, 200 * self.turn_speed * dy / h
+        if self.upright:
+            d = self.view_direction()
+            high = np.degrees(np.arcsin(np.clip(d[2], -1, 1)))
+            new = np.clip(high + tip, -89, 89)
+            a = np.arctan2(d[1], d[0]) if abs(d[2]) < 0.9999 else np.arctan2(-cam.up[1], -cam.up[0]) * np.sign(d[2])
+            a, e = a + np.radians(left), np.radians(new)
+            far = np.linalg.norm(np.subtract(cam.position, cam.focal_point))
+            cam.position = tuple(np.add(cam.focal_point, far * np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])))
+            cam.up = (0, 0, 1)
+        else:
+            cam.Azimuth(left)
+            cam.Elevation(tip)
+            cam.OrthogonalizeViewUp()
+        self._moved()
+
+    def move_view(self, dx: float, dy: float):
+        """Shift the view so that the model follows the mouse."""
+        cam = self.pl.camera
+        d = np.subtract(cam.position, cam.focal_point)
+        far = np.linalg.norm(d)
+        one = 2 * far * np.tan(np.radians(cam.view_angle) / 2) / max(self.pl.height(), 1)      # mm for one pixel
+        right = np.cross(cam.up, d / far)
+        right /= max(np.linalg.norm(right), 1e-12)
+        up = np.cross(d / far, right)
+        s = one * (dy * up - dx * right)
+        cam.position, cam.focal_point = tuple(cam.position + s), tuple(cam.focal_point + s)
+        self._moved()
+
+    def zoom_view(self, factor: float, at=None):
+        """Come closer by this factor. at: the place of the mouse that should stay where it is."""
+        x, y = (at.x() - self.pl.width() / 2, at.y() - self.pl.height() / 2) if at is not None else (0, 0)
+        cam = self.pl.camera
+        cam.position = tuple(cam.focal_point + np.subtract(cam.position, cam.focal_point) / factor)
+        if x or y:
+            self.move_view(x - x * factor, y - y * factor)
+        else:
+            self._moved()
+
+    def _moved(self):
+        self.pl.renderer.ResetCameraClippingRange()
+        self.pl.render()
+
+    def _navigate(self, e) -> bool:
+        """Turn, move and zoom with the buttons the user chose. True when the event was used for that."""
+        t = e.type()
+        if t == QEvent.Wheel:
+            n = e.angleDelta().y() / 120 * (-1 if self.wheel_reversed else 1)
+            if n:
+                self.zoom_view(1.12 ** (n * self.zoom_speed), e.position() if self.zoom_to_mouse else None)
+            return True
+        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            if self._drag is None:
+                what = MICE[self.mouse][2].get((e.button(), bool(e.modifiers() & Qt.ShiftModifier)))
+                if what == "turn" and e.modifiers() & Qt.ControlModifier and not self.upright:
+                    what = "roll"
+                self._drag = [e.button(), what, e.position()]
+            self.pl.setFocus()
+            return True
+        if t == QEvent.MouseMove and self._drag:
+            if not e.buttons() & self._drag[0]:         # let go outside the window
+                self._drag = None
+                return True
+            d, self._drag[2] = e.position() - self._drag[2], e.position()
+            if self._drag[1] == "turn":
+                self.turn_view(d.x(), d.y())
+            elif self._drag[1] == "roll":
+                x, y = e.position().x() - self.pl.width() / 2, e.position().y() - self.pl.height() / 2
+                self.pl.camera.Roll(np.degrees(np.arctan2(y, x) - np.arctan2(y - d.y(), x - d.x())))
+                self._moved()
+            elif self._drag[1] == "move":
+                self.move_view(d.x(), d.y())
+            elif self._drag[1] == "zoom":
+                self.zoom_view(1.01 ** (-d.y() * self.zoom_speed))
+            return True
+        if t == QEvent.MouseButtonRelease:
+            if self._drag and e.button() == self._drag[0]:
+                self._drag = None
+            return True
+        return False
+
     # Picking -------------------------------------------------------------
     def pick(self, x: float, y: float):
         """What is under a widget position: (part, face, point) or None."""
@@ -231,7 +332,7 @@ class Viewport(QWidget):
                 else:
                     self.clicked_empty.emit()
             self._press = None
-        return super().eventFilter(obj, e)
+        return self._navigate(e) or super().eventFilter(obj, e)
 
     def shutdown(self):
         self.pl.close()

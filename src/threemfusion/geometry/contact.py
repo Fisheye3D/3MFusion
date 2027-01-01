@@ -6,11 +6,11 @@ All pairs whose surfaces curve alike are tried, and each pose is judged by a few
 looked up in a grid that knows the distance and direction of the nearest surface."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-
 import numba
 import numpy as np
 from scipy.spatial import cKDTree
+
+from . import gpu, native
 
 UNIT = 16                       # steps per cell in the stored distances
 FAR, OUT = 127, 126          # not known yet, outside and not near
@@ -46,6 +46,14 @@ class Field:
         g = np.stack(np.meshgrid(*(np.arange(self.wide / 2, s + self.wide, self.wide) for s in size), indexing="ij"), -1)
         self.deep = fixed.inside(g.reshape(-1, 3) + self.lo, 1).reshape(g.shape[:3])
         self.args = self.index, self.d, self.n, self.deep, self.lo.astype(np.float64), np.array([h, self.wide])
+        self._grid = None
+
+    def grid(self) -> "gpu.Grid | None":
+        """The same field on the graphics card, if there is one."""
+        if self._grid is None and gpu.card():
+            with gpu.card().lock:
+                self._grid = self._grid or gpu.Grid(self)
+        return self._grid if gpu.card() else None
 
 
 @_fast
@@ -395,7 +403,8 @@ class Rim:
     """Points along the sharp borders of a part. Each is there once for every smooth face beside it:
     x, the face normal, the direction into the face, and the angle of the material (degrees)."""
 
-    def __init__(self, v, f, index, limit: int = 12000):
+    def __init__(self, v, f, nearest, limit: int = 12000):
+        """nearest(points, reach): the distance and the normal of the surface, as far as that is within reach."""
         spacing = float(np.clip(np.linalg.norm(np.ptp(v, axis=0)) / 40, 0.25, 1.0))
         n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
         a = np.linalg.norm(n, axis=1)
@@ -422,9 +431,8 @@ class Rim:
         self.x, self.n = np.concatenate([x, x]), np.concatenate([n1, n2])
         self.u, self.inner = np.concatenate([u1, u2]), np.concatenate([inner, inner])
         if len(self.x):                         # a mating face goes on smoothly a little further in
-            d1, f1, _ = index.closest(self.x + 1.2 * spacing * self.u, exact=False)
-            d2, f2, _ = index.closest(self.x + 2.4 * spacing * self.u, exact=False)
-            m1, m2 = index.normals[f1].astype(float), index.normals[f2].astype(float)
+            d1, m1 = nearest(self.x + 1.2 * spacing * self.u, 0.5 * spacing)
+            d2, m2 = nearest(self.x + 2.4 * spacing * self.u, spacing)
             ok = (d1 < 0.5 * spacing) & (d2 < spacing) & (np.einsum("ij,ij->i", m1, self.n) > 0.8) & (np.einsum("ij,ij->i", m1, m2) > 0.8)
             self.x, self.n, self.u, self.inner = self.x[ok], m1[ok], self.u[ok], self.inner[ok]
             self.u = self.u - self.n * np.einsum("ij,ij->i", self.u, self.n)[:, None]
@@ -436,8 +444,7 @@ def _triads(n, u):
 
 
 def _shared(work, count, workers):
-    with ThreadPoolExecutor(workers) as ex:
-        return list(ex.map(work, range(count)))
+    return native.shared(work, range(count))
 
 
 def cell(moving) -> float:
@@ -445,15 +452,25 @@ def cell(moving) -> float:
     return max(moving.radius / (14 if moving.radius < 8 else 22), 0.2)
 
 
-def places(fixed, moving, field: Field | None = None, keep: int = 60, refs: int = 0, turns: int = 24, limit: int = 60000,
-           allowed=None, more=(), full: bool | None = None, cancelled=lambda: False, workers: int = 10):
+def places(fixed, moving, field: Field | None = None, **more):
+    """`search` on the graphics card, or on the processor when there is none or something goes wrong on it."""
+    field = field or fixed.field(cell(moving))
+    try:
+        return search(fixed, moving, field, field.grid(), **more)
+    except Exception:
+        if not gpu.card():
+            raise
+        gpu.give_up()
+        return search(fixed, moving, field, None, **more)
+
+
+def search(fixed, moving, field: Field, grid, keep: int = 60, refs: int = 0, turns: int = 24, limit: int = 60000,
+           allowed=None, more=(), cancelled=lambda: False, workers: int = 10):
     """The best poses of `moving` on `fixed` after sliding them into contact: (scores, matrices), best first.
     allowed: tells for points of `fixed` which may be touched (all, when None). more: poses to try as well."""
     rng = np.random.default_rng(1)
     r = moving.radius
-    field = field or fixed.field(cell(moving))
     h = field.h
-    full = allowed is not None if full is None else full        # search everywhere, even when a good place turned up
     refs = refs or int(np.clip(2.5 * r, 24, 80))
     _, i = np.unique(np.floor(fixed.p / max(r / 14 if r > 15 else r / 8, 0.35)).astype(int), axis=0, return_index=True)
     if allowed is not None:
@@ -477,43 +494,54 @@ def places(fixed, moving, field: Field | None = None, keep: int = 60, refs: int 
     own = Field(moving, h)
     ring = np.zeros((len(x), len(radii), 2 * turns), np.float32)
     _rings(*own.args, x, frame, radii, turns, ring)
-    fr = np.zeros((len(fp), len(radii), 2 * turns), np.float32)
-    cut = np.array_split(np.arange(len(fp)), workers)
-    _shared(lambda a: len(cut[a]) and _rings(*field.args, fp[cut[a]], ff[cut[a]], radii, turns, fr[cut[a][0]:cut[a][-1] + 1]), workers, workers)
+    if grid:
+        on_card = grid.spots(fp, ff, radii)
+    else:
+        fr = np.zeros((len(fp), len(radii), 2 * turns), np.float32)
+        cut = np.array_split(np.arange(len(fp)), workers)
+        _shared(lambda a: len(cut[a]) and _rings(*field.args, fp[cut[a]], ff[cut[a]], radii, turns, fr[cut[a][0]:cut[a][-1] + 1]), workers, workers)
     s = rng.choice(len(moving.p), 600, p=w)
     q, qn = moving.p[s], moving.n[s]
     tol, steps = 1.3 * h, np.array([[4, 0.7], [8, 2.0], [16, 4.5], [32, 9.0]])
 
+    def near_by(k):
+        near = np.argsort(np.linalg.norm(q - x[k], axis=1))[:(300, 120)[k % 2]]     # a small mating face needs a close look
+        return rng_of[k].choice(near, 64, replace=False)
+
     def one(k):
         if cancelled():
             return None
-        near = np.argsort(np.linalg.norm(q - x[k], axis=1))[:(300, 120)[k % 2]]     # a small mating face needs a close look
-        z = rng_of[k].choice(near, 64, replace=False)
+        z = near_by(k)
         return _pairs(*field.args, fp, ff, fr, x[k], frame[k], ring[k], q[z], qn[z], turns, 0.3 * turns * len(radii), tol, steps, 200)
     rng_of = [np.random.default_rng(10 + k) for k in range(refs)]
-    first = _by_rims(fixed, moving, field, allowed, q, qn, tol, steps, workers)
+    first = _by_rims(fixed, moving, field, grid, allowed, q, qn, tol, steps, workers)
+
+    def round_of(k):
+        ks = range(k * workers, min((k + 1) * workers, refs))
+        if not grid:
+            return [g for g in _shared(lambda j: one(ks[j]), len(ks), workers) if g is not None]
+        z = np.array([near_by(j) for j in ks])
+        return [grid.lay(gpu.PAIRS, fp, ff, *on_card, x[ks], frame[ks], ring[ks][:, :, :turns], 0, q[z], qn[z], tol, 0.3 * turns * len(radii), 200)]
     if len(more):
         m = np.array(more, float)
         first.append((np.zeros(len(m)), m[:, :3, :3], m[:, :3, 3]))
-    found, best = [], []
+    found = []
+    # Every round is run. Stopping when two of them agreed missed the hip of a turtle's leg: both had agreed on a worse place.
     for k in range(-1, int(np.ceil(refs / workers))):
-        got = first if k < 0 else [g for g in _shared(lambda j: one(k * workers + j), min(workers, refs - k * workers), workers) if g is not None]
+        got = first if k < 0 else round_of(k)
         if cancelled():
             return none
         if not got:
             continue
         s, rs, ts = (np.concatenate([g[j] for g in got]) for j in range(3))
-        s, m = settle(moving, field, rs[s > -1], ts[s > -1], 0.12 * r + 2 * h, keep, workers)
+        s, m = settle(moving, field, rs[s > -1], ts[s > -1], 0.12 * r + 2 * h, keep, workers, grid)
         if not len(s):
             continue
         found.append(m)
-        best.append(s[0])
-        if not full and k >= 0 and sum(b > 0.97 * max(best) for b in best) > 1:      # several searches agree: there is nothing better
-            break
     if not found:
         return none
     m = np.concatenate(found)
-    return settle(moving, field, m[:, :3, :3], m[:, :3, 3], h, keep, workers)
+    return settle(moving, field, m[:, :3, :3], m[:, :3, 3], h, keep, workers, grid)
 
 
 class Scene:
@@ -564,7 +592,7 @@ class Scene:
     def places(self, moving, skip, keep: int = 250, more=(), cancelled=lambda: False) -> list:
         """[(group, score, motion onto that group)] for all groups but those to skip, best first."""
         bad = [i for i, k in enumerate(self.keys) if k in skip]
-        s, m = places(self, moving, keep=keep, limit=120000, more=more, allowed=lambda p: ~np.isin(self.of(p), bad), full=False, cancelled=cancelled)
+        s, m = places(self, moving, keep=keep, limit=120000, more=more, allowed=lambda p: ~np.isin(self.of(p), bad), cancelled=cancelled)
         out = []
         for c, a, g in zip(s, m, self.of(m[:, :3, :3] @ moving.centre + m[:, :3, 3]) if len(m) else ()):
             if g not in bad:
@@ -574,7 +602,7 @@ class Scene:
         return out
 
 
-def _by_rims(fixed, moving, field, allowed, q, qn, tol, steps, workers, refs: int = 40) -> list:
+def _by_rims(fixed, moving, field, grid, allowed, q, qn, tol, steps, workers, refs: int = 40) -> list:
     if len(moving.pieces) != 1 or not len(moving.pieces[0].rim.x):
         return []
     a, m = moving.pieces[0].rim, moving.motions[0]
@@ -600,14 +628,20 @@ def _by_rims(fixed, moving, field, allowed, q, qn, tol, steps, workers, refs: in
         far = np.minimum(far, np.linalg.norm(x[c] - x[c[j]], axis=1))
     frame = _triads(n, u)
 
-    def one(k):
+    def near_by(k):
         near = np.argsort(np.linalg.norm(q - x[ref[k]], axis=1))[:(300, 120)[k % 2]]
-        z = np.random.default_rng(k).choice(near, 64, replace=False)
+        return np.random.default_rng(k).choice(near, 64, replace=False)
+    if grid and len(fx):
+        z = np.array([near_by(k) for k in range(len(ref))])
+        return [grid.lay(gpu.ALONG, fx, ff, grid.spots(fx, ff)[0], grid.card.buffer(inner.astype(np.float32)), x[ref], frame[ref], None, a.inner[ref], q[z], qn[z], tol, 0, 100)]
+
+    def one(k):
+        z = near_by(k)
         return _along(*field.args, fx, ff, inner, x[ref[k]], frame[ref[k]], a.inner[ref[k]], q[z], qn[z], tol, steps, 100)
     return _shared(one, len(ref), workers)
 
 
-def settle(moving, field: Field, rs, ts, reach: float, keep: int, workers: int = 10):
+def settle(moving, field: Field, rs, ts, reach: float, keep: int, workers: int = 10, grid=None):
     """Slide poses into contact and keep the best distinct ones: (scores, matrices)."""
     rng = np.random.default_rng(3)
     s = rng.choice(len(moving.p), 1500, p=moving.w / moving.w.sum())
@@ -615,7 +649,13 @@ def settle(moving, field: Field, rs, ts, reach: float, keep: int, workers: int =
     rs, ts = rs.copy(), ts.copy()
     corners = moving.centre + np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]) * moving.radius
 
+    poses = None
+
     def judged(count, tol):
+        nonlocal poses
+        if grid and len(rs):
+            poses = poses or grid.poses(rs, ts, q, qn)
+            return poses.judge(count, tol)
         out = np.empty(len(rs))
         cut = np.array_split(np.arange(len(rs)), 4 * workers)
 
@@ -627,6 +667,11 @@ def settle(moving, field: Field, rs, ts, reach: float, keep: int, workers: int =
         return out
 
     def slid(count, reach, steps):
+        nonlocal poses
+        if grid and len(rs):
+            poses = grid.poses(rs, ts, q, qn)
+            rs[:], ts[:] = poses.slide(count, reach, steps)
+            return
         cut = np.array_split(np.arange(len(rs)), 4 * workers)
 
         def go(a):

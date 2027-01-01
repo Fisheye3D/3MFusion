@@ -50,7 +50,7 @@ chapter("Install, start, update and remove")
 h("What you need")
 p("A 64-bit PC with Windows 10 or 11 and a graphics driver with OpenGL 3.2 or newer. You do not need Python, an account or an internet connection. So far the app has been tested on one Windows 11 computer. Builds for macOS and Linux have not been tested.")
 h("Install it")
-steps("Double-click <b>3MFusion_Windows_Installer_V0.5.0-beta_x64.exe</b>.",
+steps("Double-click <b>3MFusion_Windows_Installer_V0.6.0-beta_x64.exe</b>.",
       "The installer has no paid signature, so Windows may show \"Windows protected your PC\". If you got the file from someone you trust, press <b>More info</b>, then <b>Run anyway</b>.",
       "Choose whether to install it only for you, which needs no administrator rights, or for everyone on the PC.",
       "Accept the license, and choose the folder or leave the suggested one.",
@@ -103,15 +103,17 @@ table(("Button", "Key", "What it does"),
       ("Import", "Ctrl+I", "Adds 3MF, STL or OBJ files to what is already open."),
       ("Export", "", "Saves files for the slicer, see chapter 11."),
       ("Undo, Redo", "Ctrl+Z, Ctrl+Y", "Takes back the last change, or repeats it."),
-      ("Color Splitter, Assemble, Manual Cut, Connectors, Repair", "Ctrl+1 to Ctrl+5", "The five workspaces. They change the tools on the right. Your model stays the same."))
+      ("Color Splitter, Assemble, Manual Cut, Connectors, Repair", "Ctrl+1 to Ctrl+5", "The five workspaces. They change the tools on the right. Your model stays the same."),
+      ("Options", "Ctrl+6", "Settings for the mouse, the look, the speed and more, see chapter 12."))
 h("The menus")
 table(("Menu", "What is in it"),
       ("File", "New, Open, Recent projects, Save, Save As... (Ctrl+Shift+S, saves under a new name), Import, Export, Quit."),
       ("Edit", "Undo and Redo."),
       ("View", "Fit view (F) shows the whole model from the front. Switch between dark and light changes the look of the window."),
-      ("Help", "Third-party licences lists the software inside the app. About 3MFusion shows the version."))
+      ("Help", "How to place a part by hand opens a page with pictures on GitHub, in your browser. Third-party licences lists the software inside the app. About 3MFusion shows the version."))
 page()
 h("The mouse in the 3D picture")
+p("This is how it works at first. You can choose other buttons, for example like in your slicer, in the <b>Options</b> tab.")
 table(("Do this", "What happens"),
       ("Drag with the left button", "Turns the model"), ("Turn the wheel, or drag with the right button", "Zooms"),
       ("Drag with the middle button, or Shift and left drag", "Moves the picture sideways"), ("Ctrl and left drag", "Rolls the picture"),
@@ -129,7 +131,7 @@ h("At the bottom")
 dots("The bar shows how far the work is, with an estimate of the time left. The estimate can be far off, above all while assembling.", "<b>Cancel</b> stops the work. Nothing is changed.",
      "The text field keeps every message, such as warnings and where a file was saved. Read it when something did not go as expected.")
 h("If the app was closed without saving")
-p("Unsaved work is stored every two minutes. After a crash or a power cut, the next start asks whether to open the stored project.")
+p("Unsaved work is stored every two minutes, or as often as you set it in the Options tab. After a crash or a power cut, the next start asks whether to open the stored project.")
 pic("light", "The light look: View, Switch between dark and light.", 80)
 
 # ------------------------------------------------------------------ 4
@@ -153,7 +155,12 @@ p("This turns a model that was painted in Bambu Studio, OrcaSlicer or PrusaSlice
 h("Step by step")
 steps("Import the painted 3MF and choose <b>Color Splitter</b>.", "Look at the list of colors. If one color is there twice, select both and press <b>Merge selected</b>.",
       "Optional: smooth jagged borders with <b>Preview smoother borders</b>, then keep the result.", "Choose the <b>Method</b> and the <b>Clearance</b>.",
-      "Press <b>Preview split</b>. A detailed model takes from half a minute to a few minutes.", "Pull <b>Spread parts</b> and turn the model to look at every part. Read the checks under the button.", "Press <b>Keep result</b> and export.")
+      "Press <b>Preview split</b>. Most models take half a minute to two minutes. A very detailed one, with a million triangles or more, can take five minutes or longer, because every painted detail is followed exactly. You can use other programs meanwhile.", "Pull <b>Spread parts</b> and turn the model to look at every part. Read the checks under the button.", "Press <b>Keep result</b> and export.")
+h("What happens to small details")
+p("The paint in your file is law. The split follows every painted border exactly, also strokes that are thinner than the cutting step, and the outside of the model keeps its shape. Nothing is merged or left out on its own.")
+dots("If painted areas are narrower than the 0.4 mm line of a common nozzle, the app keeps them and tells you, because a slicer may leave them out when you print.",
+     "You decide with <b>Smallest detail</b>: at 0 everything is kept. With 0.4, areas that are nowhere as wide as 0.4 mm take the color around them. The messages list what was changed.",
+     "If an area cannot be split, the app names it and shows the place. It never drops one silently.")
 h("Which method?")
 table(("Method", "What you get", "Good for"),
       ("Through the body", "The parts fill the whole model and meet inside. They follow the paint, so some cannot be pushed together after printing.", "Large areas: a hat, a shirt, a stem"),
@@ -184,14 +191,27 @@ panel("split", 3,
       ("Pull out towards", "The side to which the pieces come out. Only for Straight in one direction. <b>The current view</b> means towards you, as you see the model now."),
       ("Clearance", "The gap between the parts, in total. 0 is an exact fit for gluing or for printing in one go. 0.1 to 0.2 mm suits many printers for parts that you put together later."),
       ("Quality", "How finely the cut faces are made: 0.6, 0.35 or 0.2 mm. Standard is right for most models. The outside always keeps its exact shape."),
+      ("Smallest detail", "0 keeps every painted detail, however small. That is the normal setting. See What happens to small details."),
       ("Make every region its own part", "Every patch becomes a part. 13 spots become 13 parts. Without it, all spots of one color are one part."),
       ("Split off only what is selected", "Splits off only the colors or regions you selected. The rest stays together."),
       ("Preview split", "Does the work and shows the result. Nothing changes until you press Keep result."))
 h("What the checks mean")
 table(("Line", "Meaning"), ("closed solids", "Every part is watertight, so a slicer can print it."), ("Volume before and after", "The two should match. With a clearance, the removed volume is listed on its own line."),
       ("Missing, overlapping, extra", "Material that got lost, is there twice, or was added. Should be close to 0."), ("Outside surface moved", "How far the visible surface changed. Should be 0."),
-      ("Color borders are within", "How exactly the cut follows the paint."))
+      ("Color borders are within", "How exactly the cut follows the paint."),
+      ("Painted surface lies in no part", "Only shown when paint got lost. The preview then counts as failed."))
 p("If a check fails, the preview says so. Look at the messages, then try a finer quality, smoother borders or another method.")
+page()
+h("Color Split AI Assist")
+p("Some painted models were not painted by hand: a program turned a picture into colors. Such paint often has stray specks that nobody wanted. This small AI looks for them. It is experimental, and off until you switch it on.")
+steps("Open the <b>Options</b> tab and tick <b>Color Split AI Assist (experimental)</b>. Nothing is downloaded, it comes with the program.",
+      "In the <b>Color Splitter</b>, press <b>Find stray spots with AI</b>. Select colors first if it should look at those only.",
+      "Look at the proposal. Every speck it would recolor is shown and counted. Press <b>Keep result</b> or <b>Discard</b>.",
+      "Split as usual.")
+table(("Setting", "What it does"), ("Careful", "Takes only what is almost surely stray. In the test it found 87 % of the stray paint, and took 13 of 465 real details along."), ("Normal", "Finds more, and now and then takes a real detail along."))
+dots("<b>What it cannot do:</b> it does not know what the designer meant, it does not move borders, and it never changes paint without your OK.",
+     "It runs on this computer only. Your model is not sent anywhere.",
+     "Is your model painted by hand? Then you do not need it.")
 
 # ------------------------------------------------------------------ 6
 chapter("Smart fill: cut off one ball, nose or button")
@@ -209,13 +229,31 @@ table(("Problem", "Try this"), ("Only a small patch is picked", "Raise Angle. On
 chapter("Assemble: put a model together from its parts")
 p("Many downloads hold the parts lying next to each other on the plate. This workspace finds out how they belong together. The model does not have to be split with 3MFusion. The parts stay separate objects. Nothing is fused.")
 h("Step by step")
-steps("Import the 3MF, or all STL files of the model at once. If there are parts for several versions of the figure in the file, delete or hide what does not belong to yours.",
+steps("Import the 3MF, or all STL files of the model at once. Many files hold more than one version, see What the app reads in the file.",
       "Choose <b>Assemble</b> at the top.", "Leave both boxes under <b>1. Put together</b> ticked.",
-      "Select nothing, so that all parts are used, and press <b>Assemble automatically</b>. A few parts take seconds. A detailed model with many parts can take ten minutes or more. You can use other programs meanwhile.",
+      "Select nothing, so that all parts are used, and press <b>Assemble automatically</b>. A few parts take seconds. A detailed model with 20 to 40 parts takes one to six minutes on a fast PC. One with 75 parts took 15 minutes. With more parts, or on a slower PC, it takes longer: the app looks for the right place, not for the quickest one. A graphics card is used when it helps, but is not needed. You can use other programs meanwhile.",
       "Turn the preview and look at every part. Uncertain parts have an orange frame.", "Press <b>Keep result</b>.",
       "Work through the parts that are not certain, see the next pages.", "Press <b>Check the assembly</b> to look for overlaps and to get the building order.")
 pic("loose", "Before: five loose parts.", 60)
 pic("assembled", "After one press of Assemble automatically.", 60)
+page()
+h("What the app reads in the file")
+p("A 3MF file says more than the shapes. The app reads all of it before it starts, and checks every hint against the shapes.")
+table(("In the file", "How it is used"),
+      ("Stored positions", "If the designer's program saved how the parts belong together, that place is tried first. It is used only when the surfaces really meet there."),
+      ("Cuts made in the slicer", "When a part was cut in Bambu Studio or OrcaSlicer, the file notes which halves and which pins belong together. They go back exactly where the cut was."),
+      ("The whole figure", "Some files hold the finished figure in one piece beside the loose parts. It stays out of the assembly, because you do not need it, and is marked <b>Version</b>. Its shape helps to place the loose parts."),
+      ("Two versions of a thing", "A chair in one piece and the same chair in halves, or a base with and without letters: one is used, the other is marked <b>Version</b>."),
+      ("Names", "A name such as connector, dowel or optional is a hint. The shape decides."))
+p("Point at a part marked <b>Version</b> or <b>Extra?</b> in the list to read why. Nothing is deleted. To use the other version, hide the one that was used, select the parts you want and press <b>Assemble automatically</b> again.")
+page()
+h("When parts are left over")
+p("3MFusion cannot always place every part. Some parts touch the model only a little, or fit in many spots equally well. Then this message appears:")
+pic("left-over", "The message after an automatic assembly that left a part over.", 56)
+dots("<b>Got it</b> closes the message. Then press <b>Keep result</b> and place the part with two clicks, see <b>Show the app where a part goes</b> in this chapter.",
+     "<b>Open the directions (website)</b> opens the same steps with pictures on GitHub, in your browser. Nothing is opened before you press it. You find it again in the Help menu.",
+     "<b>Do not show this again</b> switches the message off. The Options tab switches it on again.")
+p("The message does not appear when only possible extras or other versions are left, such as spare dowels or a second chair.")
 page()
 h("How sure is the app? The Fit column")
 p("After you keep the result, the <b>Fit</b> column in the list of parts shows how each part got its place, and how sure the app is. Rest the mouse on it to read the reason, the size of the touching surface and the neighbors.")
@@ -223,7 +261,9 @@ table(("Fit", "Meaning", "What to do"),
       ("Base", "The part to which the others were fitted.", "Nothing."), ("Saved 97 %", "The place came from the file and agrees with the shapes.", "A quick look."),
       ("Matched 99 %", "The surfaces fit each other.", "A quick look. A certain place can still be wrong, though rarely."), ("Connector 95 %", "Connector holes with the same number line up.", "A quick look."),
       ("Check! 60 %", "A best guess. It has an orange frame.", "If it is right, press Accept place. If not, press Next place or show the spot by clicking."),
-      ("No place", "Nothing fitted well enough.", "Place it by hand. It may also be a spare part that does not belong in the figure."), ("By hand", "You accepted the place.", "Nothing."))
+      ("No place", "Nothing fitted well enough.", "Place it by hand. It may also be a spare part that does not belong in the figure."),
+      ("Extra?", "A possible extra without a place: a dowel, a second copy, or another version of a part. Rest the mouse on it to read why.", "Look whether your figure needs it. Nothing is hidden or removed, and you can still place it by hand."),
+      ("Version", "The file holds the same thing twice, for example in one piece and in halves. The other one was used.", "Nothing. Use it instead of the other one if you like it better."), ("By hand", "You accepted the place.", "Nothing."))
 h("Fix a part that is wrong")
 steps("Click the part to select it.", "Press <b>Next place</b> to see the next place where it fits. Press it again for the one after that. This works when the search found more than one place.",
       "None of them is right? Use <b>Click where it goes...</b>, below.", "Is it nearly right? Press <b>Snap</b>.", "Still wrong? Move and turn it by hand, see the end of this chapter.", "Press <b>Accept place</b> if it is still marked Check!")
@@ -370,15 +410,38 @@ steps("Print the fit test or one small part first, and see whether the clearance
       "Parts with <b>[push]</b> need some force. Parts marked <b>[BLOCKED]</b> may need to be tilted by hand. If that does not work, use <b>Make room</b> and print them again.", "If everything fits, take it apart and glue it in the same order.")
 
 # ------------------------------------------------------------------ 12
+chapter("Options")
+p("The last tab at the top holds the settings. Every change works at once and is remembered for the next start. The app works well without changing anything here.")
+panel("options", 1,
+      ("Mouse buttons", "Which buttons turn, move and zoom the view. <b>3MFusion</b>: left turns, middle moves, right zooms. <b>Like Bambu and Orca</b>, the slicers Bambu Studio and OrcaSlicer: left turns, right moves. <b>Left moves, right turns</b>: the other way round. <b>Like Blender</b>: middle turns, Shift and middle moves, and the left button only selects. The line below the list says what each button does."),
+      ("Keep the model upright while turning", "Ticked, the model turns like on a turntable and never tips over. Without it, it turns freely in every direction."),
+      ("Turn the wheel the other way to zoom", "Swaps zooming in and out, if the wheel feels wrong to you."),
+      ("Zoom towards the mouse pointer", "Ticked, the spot under the pointer stays in place while you zoom. Without it, the middle of the picture does."),
+      ("Turning speed", "How far the model turns when you drag. 100 % is normal, 200 % is twice as far."),
+      ("Zoom speed", "How much one step of the wheel zooms."),
+      ("Colors", "The dark or the light look of the window. Your model keeps its own colors."))
+page()
+panel("options", 2,
+      ("Processor threads", "How many threads of your processor the app may use. Fewer leave more power for other programs, but the work takes longer. The result stays the same."),
+      ("Use the graphics card to assemble", "Part of the search runs on the graphics card. On three of four test models that saved 8 to 24 percent of the time, on the fourth it was a little slower. The certain places were the same with and without it. A guess can come out differently. Switch it off when the screen stutters while assembling, or when the graphics driver causes trouble. Without a suitable card the app uses the processor by itself."),
+      ("Color Split AI Assist (experimental)", "Adds the button that looks for stray specks in the paint. Off means that nothing of it is loaded. See the chapter about the Color Splitter."),
+      ("Show a message when parts are left over", "The message after an automatic assembly that explains how to place the remaining parts."),
+      ("Flash the taskbar when long work is done", "Only when the work took longer than 20 seconds and you are using another program."),
+      ("Save a recovery copy", "How often unsaved work is stored, in case the computer stops. The copy stays on your computer. With Never, nothing can be recovered after a crash."),
+      ("Reset all options", "Puts everything on this page back to how it was after the installation. Your projects are not touched."))
+
+# ------------------------------------------------------------------ 13
 chapter("Questions and problems")
 table(("What you see", "What to do"),
-      ("Assembling takes very long", "The time grows with the number of parts and their detail. Delete spare parts and second copies, or select only the parts of one figure before you start. Cancel stops the search."),
-      ("The model comes out in several groups", "Select all parts of one group and use Click where it goes. Files with two versions of the same thing, such as a chair in one piece and in halves, often need this."),
+      ("Assembling takes very long", "The time grows with the number of parts and their detail, and the app takes the time it needs to be right. Delete parts you do not need, or select only the parts of one figure before you start. Cancel stops the search."),
+      ("Splitting takes very long", "Models with a million triangles or more take minutes, because every painted detail is kept. Draft quality is faster and keeps the outside and the borders just as exact."),
+      ("The model comes out in several groups", "Select all parts of one group and use Click where it goes. Groups that touch each other only a little often need this."),
       ("Two equal parts changed places", "They are the same shape, so it makes no difference for the print."),
+      ("A left and a right part look alike", "When both fit each other's place as well, the app marks them Check! and does not decide. If they are the wrong way round, place each with Click where it goes."),
       ("A part called certain is wrong", "This happens, though rarely. Select it, then press Next place or use Click where it goes."),
       ("A part sits a little off", "Select it and press Snap."),
       ("I cannot press the tools", "A preview is open. Press Keep result or Discard."),
-      ("I cannot turn the model", "The Paint brush is on. Switch it off."),
+      ("I cannot turn the model", "The Paint brush is on: switch it off. Or Mouse buttons in the Options tab is set to Like Blender, where the left button only selects."),
       ("A click selects a color instead of a part", "That is how the Color Splitter works. Click the part in the list, or change to another workspace."),
       ("Parts are missing on the screen", "Press Show all under the list of colors."),
       ("Nothing was split", "The model needs at least two painted colors. If Split off only what is selected is ticked, select some of the colors, but not all."),
@@ -393,7 +456,7 @@ table(("Word", "Meaning"), ("Part", "One solid piece in the list. It can have on
 
 every = {(n, k + 1) for n, ps in controls.items() for k in range(len(ps))}
 assert seen == every, every - seen
-style = """@page{size:Letter;margin:15mm 16mm 17mm;@bottom-right{content:counter(page);font:9pt "Segoe UI";color:#5b6670}@bottom-left{content:"3MFusion 0.5.0";font:9pt "Segoe UI";color:#5b6670}}
+style = """@page{size:Letter;margin:15mm 16mm 17mm;@bottom-right{content:counter(page);font:9pt "Segoe UI";color:#5b6670}@bottom-left{content:"3MFusion 0.6.0";font:9pt "Segoe UI";color:#5b6670}}
 body{font:10.3pt/1.42 "Segoe UI",Arial,sans-serif;color:#1d2329;margin:0}h1{font-size:34pt;margin:0;letter-spacing:-.5px}
 h2{font-size:18pt;margin:0 0 6px;color:#0f7f70;break-after:avoid}h3{font-size:12.5pt;margin:13px 0 3px;break-after:avoid}section{break-before:page}.page{break-after:page}
 img{display:block;border-radius:5px}figure{margin:8px 0;break-inside:avoid}figcaption{font-size:9pt;color:#5b6670;margin-top:2px}ol,ul{margin:4px 0 8px;padding-left:22px}li{margin:3px 0;break-inside:avoid}p{margin:4px 0 8px}b{color:#0d3f3a}
@@ -402,9 +465,9 @@ table{border-collapse:collapse;width:100%;margin:6px 0 10px}tr{break-inside:avoi
 .panel{display:flex;gap:16px;align-items:flex-start;margin:8px 0 10px;break-inside:avoid}.panel>img{width:41%;flex:none}.below{display:block}.below>img{width:86%}
 .keys{list-style:none;counter-reset:k;padding:0;margin:0}.keys li{counter-increment:k;position:relative;padding-left:26px;margin:0 0 6px}.keys li:before{content:counter(k);position:absolute;left:0;top:1px;width:17px;height:17px;border-radius:9px;background:#e0503a;color:#fff;font:bold 8pt/17px "Segoe UI";text-align:center}.below .keys{margin-top:8px}
 .toc td{font-weight:400;color:inherit}.toc td:last-child{text-align:right;width:14mm}"""
-first = '<h1>3MFusion</h1><p class="tag">Split. Separate. Reassemble. The complete guide to version 0.5.0</p><p>3MFusion splits a painted multicolor model into solid parts, one for each color, and assembles models that come as separate parts, no matter where they are from: 3MF, STL or OBJ. This guide explains every button, menu and setting, and shows each function step by step.</p>'
+first = '<h1>3MFusion</h1><p class="tag">Split. Separate. Reassemble. The complete guide to version 0.6.0</p><p>3MFusion splits a painted multicolor model into solid parts, one for each color, and assembles models that come as separate parts, no matter where they are from: 3MF, STL or OBJ. This guide explains every button, menu and setting, and shows each function step by step.</p>'
 shutil.copy(pics / "split-apart.png", out.parent / "guide" / "split-apart.png")
 first += '<figure><img src="guide/split-apart.png" style="width:78%"></figure><table class="toc">' + "".join("<tr><td>%d. %s</td><td>%s</td></tr>" % (i, t, pages.get(t, "")) for i, t in enumerate(toc, 1)) + "</table>"
-out.write_text('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3MFusion 0.5.0: the complete guide</title><style>%s</style></head><body><section style="break-before:auto">%s%s</section></body></html>' % (style, first, "\n".join(body)), "utf-8")
+out.write_text('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3MFusion 0.6.0: the complete guide</title><style>%s</style></head><body><section style="break-before:auto">%s%s</section></body></html>' % (style, first, "\n".join(body)), "utf-8")
 (pics / "chapters.json").write_text(json.dumps(toc), "utf-8")
 print("chapters", len(toc), "controls explained", sum(len(x) for ps in controls.values() for x in ps))

@@ -58,3 +58,7 @@ urllib3==2.8.1
 vtk==9.7.3
 wcwidth==0.9.6
 macholib==1.16.4
+cffi==2.1.1
+pycparser==3.12
+rendercanvas==3.1.2
+wgpu==0.33.0

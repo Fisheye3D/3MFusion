@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QListWidget, QListWidgetItem, QSlider
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QListWidget, QListWidgetItem, QMessageBox, QSlider
 
 from ..geometry import assemble as asm
 from ..geometry import picture
@@ -11,6 +12,9 @@ from ..geometry.insertion import name_direction
 from ..geometry.relief import PRESETS
 from . import assembly_ops as ao
 from .widgets import Panel, button, choice, count, label, number, row
+
+# This page keeps its name in every version, because released apps open it.
+DIRECTIONS = "https://github.com/Fisheye3D/3MFusion/blob/main/docs/PLACE-PARTS-BY-HAND.md"
 
 STATUS = {asm.SAVED: "Saved", asm.CONNECTOR: "Connector", asm.MATCHED: "Matched", asm.KEPT: "Base", asm.UNCERTAIN: "Check!",
           asm.UNPLACED: "No place", "manual": "By hand"}
@@ -20,8 +24,13 @@ def fit_text(part) -> str:
     p = part.metadata.get("placement")
     if not p:
         return ""
-    s = STATUS.get(p["status"], "")
+    s = "Version" if p.get("version") and p["status"] == asm.UNPLACED else "Extra?" if p.get("extra") and p["status"] == asm.UNPLACED else STATUS.get(p["status"], "")
     return s if p["status"] in (asm.KEPT, asm.UNPLACED, "manual") else "%s %.0f %%" % (s, 100 * p["confidence"])
+
+
+def open_directions():
+    """Show the directions in the browser. Only ever called by a click of the user."""
+    QDesktopServices.openUrl(QUrl(DIRECTIONS))
 
 
 def fit_tip(part) -> str:
@@ -33,7 +42,9 @@ def fit_tip(part) -> str:
             t.append("Confidence: %.0f %%, %s" % (100 * p["confidence"], ao.level(p["confidence"])))
         if p.get("evidence"):
             t.append("Why here: " + "; ".join(p["evidence"][:6]))
-        if p["reason"]:
+        if p.get("extra") and p["status"] == asm.UNPLACED:
+            t.append(("Not used: %s" if p.get("version") else "Possible extra: %s") % p["extra"])
+        elif p["reason"]:
             t.append("Doubt: %s" % p["reason"])
         if p["area"]:
             t.append("Mating surface: %.0f mm², mean gap %.2f mm" % (p["area"], p["gap"]))
@@ -62,12 +73,13 @@ class AssemblePanel(Panel):
         self.every = QCheckBox("Try every rotation when needed (slower)")
         self.every.setChecked(True)
         self.every.setToolTip("Parts are first tried the way they were modelled. When that fails, every rotation is tried.")
+        self.left_over = None
         self.b_auto = button("Assemble automatically", self.auto, "Works on the selected parts, or on all of them. You see a preview first.", primary=True)
         self.aim: list | None = None            # rows that wait for a click on the spot where they belong
         self.b_spot = button("Click where it goes...", self.start_aim, "Press this, click the part on the side that will touch, then click the spot on the model "
                              "where it belongs. The app fits it there and shows a preview. A part that is selected first only needs the second click.", checkable=True)
         self.add(self.saved, self.every, self.b_auto,
-                 label("This may take a while: from a few seconds for a few parts to about ten minutes for a detailed model with many parts.", "muted"),
+                 label("This may take a while: from a few seconds for a few parts to about five minutes for a detailed model. The more parts a model has, the longer it takes, and a slower computer needs more time too.", "muted"),
                  row(button("Fit selected", lambda: self.fit("match"), "Finds the best place for the selected parts by their mating surfaces"),
                      button("Snap", lambda: self.fit("snap"), "Settles the selected parts onto the surface next to them")),
                  self.b_spot,
@@ -156,12 +168,43 @@ class AssemblePanel(Panel):
         def done(o):
             self._shown_picture(o, items)
             self.w.start_preview(o)
+            self.tell_left_over([o.parts[i] for i in rows if i < len(o.parts)])
         if self.w.jobs.busy:
             return
-        self.w.say("Assembling %d parts may take a while, for detailed models about ten minutes. You can leave it running in the background, "
+        self.w.say("Assembling %d parts may take a while, for detailed models about five minutes or more. You can leave it running in the background, "
                    "or stop it with Cancel." % len(rows))
         self.w.jobs.run("Assembling", lambda p, c: ao.assemble_with_pictures(parts, rows, use, every, 7200, pal, items, p, c), done,
                         limit=7200)
+
+    def tell_left_over(self, parts):
+        """Say it openly when real parts are left without a place, and how to go on. Possible extras alone are no reason."""
+        if self.left_over is not None:          # it told of an earlier result
+            self.left_over.hide()
+            self.left_over.deleteLater()
+            self.left_over = None
+        n = (ao.open_ends(parts) or {}).get("unplaced", 0)
+        if not n or not self.w.prefs.value("tell_left_over", True, bool):
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Some parts need your help")
+        box.setText("<b>%s no place yet.</b>" % ("1 part has" if n == 1 else "%d parts have" % n))
+        box.setInformativeText(
+            "3MFusion cannot always place every part. Some parts touch the model only a little, or fit in many spots equally well. "
+            "You can place them with two clicks:<ol><li>Press <b>Keep result</b>.</li><li>Press <b>Click where it goes...</b></li>"
+            "<li>Click the part, on the side that will touch the model.</li><li>Click the spot on the model where it belongs.</li></ol>"
+            "The directions on GitHub show this with pictures.")
+        show = box.addButton("Open the directions (website)", QMessageBox.ActionRole)
+        show.clicked.connect(open_directions)
+        got = box.addButton("Got it", QMessageBox.AcceptRole)
+        box.setDefaultButton(got)
+        box.setEscapeButton(got)                # without one, Qt ignores the X of the window and the Escape key
+        again = self.not_again = QCheckBox("Do not show this again", box)       # Qt's Python side frees it when nobody holds it
+        again.toggled.connect(lambda on: self.w.prefs.setValue("tell_left_over", not on))
+        box.setCheckBox(again)
+        self.left_over = box                    # not waited for, so that the preview can be looked at meanwhile
+        box.setModal(False)
+        box.show()
 
     def _shown_picture(self, o, items):
         """After pictures were compared: remember that, and turn to the one that was used."""
@@ -453,8 +496,16 @@ class AssemblePanel(Panel):
         self.b_hint.setVisible(bool(o))
         if not o:
             return
+        if not (o["guess"] or o["unplaced"] or o["separate"]):
+            self.b_hint.setVisible(False)
+            text = "<b>Every other part has a place.</b> "
+            if o["extra"]:
+                text += "%s marked 'Extra?', such as a dowel or a spare. " % ("1 part is" if o["extra"] == 1 else "%d parts are" % o["extra"])
+            if o["version"]:
+                text += "%s marked 'Version': the file holds the same thing twice, and one of them was used. " % ("1 part is" if o["version"] == 1 else "%d parts are" % o["version"])
+            return self.hint.setText(text + "Point at one in the list to see why. Nothing was removed.")
         left = [text % o[k] for k, text in (("guess", "%d parts are a best guess"), ("unplaced", "%d have no place"),
-                                            ("separate", "%d more pieces stand beside the largest one")) if o[k]]
+                                            ("extra", "%d may be extras"), ("version", "%d belong to another version"), ("separate", "%d more pieces stand beside the largest one")) if o[k]]
         text = "<b>Not everything is settled:</b> " + ", ".join(left) + ". "
         if o["choice"] and fresh:
             text += "%d fit in several places, and the picture may show which one is right." % o["choice"]

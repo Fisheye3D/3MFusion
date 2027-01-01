@@ -13,7 +13,7 @@ out = Path(sys.argv[1]); out.mkdir(exist_ok=True, parents=True)
 tmp = tempfile.mkdtemp()
 w = MainWindow(QSettings(tmp + "/s.ini", QSettings.IniFormat), recover=False)
 w.autosave_path = Path(tmp) / "r"
-w.resize(1500, 920); w.move(-4000, 0); w.show()
+w.resize(1500, 920); w.move(-12000, 0); w.show()
 
 def wait():
     for _ in range(5): app.processEvents(); time.sleep(.02)
@@ -71,7 +71,10 @@ def stand_up(parts):
     up = mid(parts[-1]) - mid(parts[-2]); up /= np.linalg.norm(up)
     side = np.cross(up, [1, 0, 0] if abs(up[0]) < .8 else [0, 1, 0]); side /= np.linalg.norm(side)
     w.view.look_from(side + .42 * up, up)
-w.asm.auto(); wait(); print(w.preview is not None); stand_up(w.preview.parts); shot("assembled")
+w.asm.auto(); wait(); print(w.preview is not None)
+from dataclasses import replace
+odd = w.preview.parts[1]; w.asm.tell_left_over([replace(odd, metadata={"placement": {"status": "unplaced", "extra": "", "others": [], "group": 0}})])        # as it looks when one part is left
+wait(); w.asm.left_over.grab().save(str(out / "left-over.png")); w.asm.left_over.close(); stand_up(w.preview.parts); shot("assembled")
 w.keep_preview(); wait(); w.asm.run_check(); wait(); stand_up(w.session.doc.parts); w.asm.ghost.setChecked(True); w.asm.steps.setCurrentRow(3); w.asm.slide.setValue(60)
 scroll(w.asm, .33); shot("check"); print(w.asm.report.text())
 w.asm.ghost.setChecked(False); w.asm.slide.setValue(0); w.asm.steps.setCurrentRow(-1); w._select_rows([]); scroll(w.asm, .62); shot("room")
@@ -143,10 +146,11 @@ def numbered(name, root, cuts=()):
     listed[name] = pages
 
 w.s_method.setCurrentIndex(2)
-for i, (name, cuts) in enumerate((("split", ("Pick an area by its shape", "2. Choose how to cut")), ("assemble", ("2. Check", "3. Make room", "Move by hand")), ("cut", ()), ("connectors", ()), ("repair", ()))):
+for i, (name, cuts) in enumerate((("split", ("Pick an area by its shape", "2. Choose how to cut")), ("assemble", ("2. Check", "3. Make room", "Move by hand")), ("cut", ()), ("connectors", ()), ("repair", ()), ("options", ("Speed",)))):
     w.set_workspace(i); wait()
     if name == "assemble": w.asm.mode.setCurrentIndex(3)
     numbered(name, w.tools.widget(i).widget(), cuts)
+w.set_workspace(5); shot("options")
 numbered("lists", w.part_tree.parentWidget())
 w.set_workspace(1); w.picture.load([str(real)]); wait(); w._show_pictures(); numbered("picture", w.picture); w.picture.clear()
 w.s_method.setCurrentIndex(0); w.set_workspace(0); w.run_split(); wait(); numbered("under", w.preview_bar.parentWidget()); q = QImage(str(out / "panel-under-1.png")); q.copy(0, q.height() - 125, q.width(), 125).save(str(out / "panel-under-1.png")); w.discard_preview()

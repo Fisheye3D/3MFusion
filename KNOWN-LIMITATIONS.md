@@ -1,6 +1,6 @@
 # Known limitations
 
-Version 0.5.0. Nothing here is hidden by the app: it reports each of these cases when it meets one.
+Version 0.6.0. Nothing here is hidden by the app: it reports each of these cases when it meets one.
 
 ## Putting models together
 
@@ -9,14 +9,18 @@ Version 0.5.0. Nothing here is hidden by the app: it reports each of these cases
 - **A part whose cut face was reshaped by hand** may not be found, because the search needs surfaces that really lie on each other within about 0.35 mm.
 - **A model with many small parts and a gap at every cut is a little off at the far end.** With 40 parts and 0.15 mm of clearance, single parts ended 0.6 to 0.7 mm from their exact place, although each joint is closed.
 - **Groups that hardly touch stay apart.** When only a few square millimetres join two halves of a figure, the app says so instead of guessing.
-- **Files with twenty or more loose parts can take several minutes.** The nine test models took from 9 seconds to about 8 minutes on a fast desktop computer. A slower one needs longer. The search can be cancelled. It stops after two hours, keeps what it found, and marks the parts it did not try. Positions saved in the file need no search and take seconds.
-- **Some models still come out in several groups.** One of the nine test models does. Its file holds the finished figure as one piece, a chair in one piece and the same chair in halves, and loose parts for both.
+- **Files with twenty or more loose parts take minutes.** On a fast desktop computer (Core i9-10900K, GeForce RTX 3090) the test models with up to 37 parts took from 45 seconds to six and a half minutes, loading included, and one with 75 parts took 15 minutes. A slower one needs longer. Without a graphics card, three of the four models tried took 9 to 31 percent longer, and one took 10 percent less. The search can be cancelled. It stops after two hours, keeps what it found, and marks the parts it did not try. Positions saved in the file need no search and take seconds.
+- **Some models still come out in several groups.** One of the real test models does.
 - **Thin glued-on details**, such as a flat badge on a large smooth surface, can slide or turn without a measurable difference. They come out as uncertain.
-- **A confident match can still be wrong.** At least one is known in the nine real models: a tiny piece of lettering, called 91 % certain on a bird's foot. Confidence is measured from the shapes, not known. Look at the preview before you keep it, above all where a part has only a small mating face. A part that lies snugly somewhere without its outline matching anything there is now only called a best guess. In the tests this caught the tongue of a figure, which still lies in a sleeve. It also asks for a look at a few parts that are right.
-- **Spare and alternative parts** of a file, such as a second base ring, have no place in the finished model and come out as *no place found* or as a separate assembly. When a large part is there twice, such as a robe, the figure is built on one of them and the other is set aside. This needs two parts of the same shape and color. Two versions of the same thing, one whole and one cut into pieces, are not recognized: select the parts that belong together before pressing *Assemble automatically*.
+- **A confident match can still be wrong.** At least one is known in the nine real models: a tiny piece of lettering, called 91 % certain on a bird's foot. Confidence is measured from the shapes, not known. Look at the preview before you keep it, above all where a part has only a small mating face. A part that lies snugly somewhere without its outline matching anything there is now only called a best guess. In the tests this caught a tongue that lies in a sleeve. It also asks for a look at a few parts that are right.
+- **Spare and alternative parts** of a file, such as a second base ring, have no place in the finished model and come out as *no place found* or as a separate assembly. When a large part is there twice, such as a robe, the figure is built on one of them and the other is set aside. This needs two parts of the same shape and color. A thing that is there once whole and once in pieces, like a chair, is recognized by its shape and marked *Version*.
+- **Parts that screw together are not found.** Rings with a thread or a bayonet lock touch each other only loosely, and fit in many turns. They stay beside the figure for you to place.
+- **Small parts that hold on to almost nothing are only a guess.** An eye or a logo that touches the figure with a small part of itself can fit in many spots. Since 0.6.0 such a place is shown as *Check!* instead of certain, and the part gives way when another one fits the spot clearly better. Some of these guesses are right, so look before you move them.
+- **Possible extras are recognized by rules.** Loose dowels, second copies and other versions of a part are marked *Extra?* when they are left without a place. The app cannot know what the designer meant. Nothing is hidden or removed.
+- **The graphics card was tried on one model only**, a GeForce RTX 3090. Any other card that Vulkan or DirectX 12 offers should work, and when it does not, the app goes on with the processor.
 - **Ways in are straight moves**, tried in about 230 directions. A part that must be tilted or twisted into place is reported as blocked, although a hand might manage it.
 - **The time left is an estimate and can be far off.** It is corrected all the time. For an assembly it was typically wrong by a factor of two, sometimes four, because nobody can know how many tries the search will need. Loading and splitting are closer.
-- **Reference pictures are supporting evidence only.** The comparison uses the outline and the colors of a photo, and works best when the model is framed with *Mark the model*. A picture can only choose between places that already fit by shape. It cannot find a new place or join separate assemblies, and it needs most of the figure to be together already. Pictures rarely decide anything, and they do not make an assembly faster. In a test, 30 parts of two figures were turned or moved out of their right places, and the pictures inside the files had to choose: 1 part came back to the right place, 28 stayed undecided, and 1 small round pupil was left in its turned position, which hardly shows. With three questions that were really open, the pictures were recognized but could not decide.
+- **Reference pictures are supporting evidence only.** The comparison uses the outline and the colors of a photo, and works best when the model is framed with *Mark the model*. A picture can only choose between places that already fit by shape. It cannot find a new place or join separate assemblies, and it needs most of the figure to be together already. Pictures rarely decide anything, and they do not make an assembly faster. In a test, 30 parts of two models were turned or moved out of their right places, and the pictures inside the files had to choose: 1 part came back to the right place, 28 stayed undecided, and 1 small round pupil was left in its turned position, which hardly shows. With the real open questions of two models the pictures were recognized but could not decide.
 
 ## Making room
 
@@ -26,7 +30,8 @@ Version 0.5.0. Nothing here is hidden by the app: it reports each of these cases
 ## Splitting
 
 - The model must be a closed solid. Turned faces and pinholes are repaired automatically and noted. A missing side is refused with its place, and *Repair* or *Rebuild* are offered.
-- **Painted detail finer than about two cutting steps gets the color around it** (0.7 mm at standard quality, 0.4 mm at fine). The app lists these spots with their place. The shape itself is always complete.
+- **Slivers of paint a few thousandths of a millimetre wide can take the color beside them.** Everything larger is kept. On the most finely painted test model, 97 % of the area in spots under 0.5 mm² kept its color, and all larger ones did. An area that could not be split is listed with its place.
+- **Where the original mesh folds into itself, paint can lie inside the solid.** It then belongs to no outside and appears in no part. On one test model this is 0.4 % of the painted surface.
 - **Through-body parts are often shaped so that they cannot be slid together**, because the cut follows the paint. Use *straight out* where parts must be assembled after printing, or make room in the Assemble workspace.
 - A few edges where sheets of the surface touch can remain, or come from the original file (0 to 38 per part in the tested models). Every exported part had zero open edges.
 - Very large models use a coarser step to stay within memory.
@@ -37,6 +42,6 @@ Version 0.5.0. Nothing here is hidden by the app: it reports each of these cases
 ## Not tested
 
 - A real print. Clearances are measured in the model, not on plastic. Print the fit coupon first.
-- Opening the exports in the window of Bambu Studio. Its command line reads them, keeps every part in place, and saves them again. OrcaSlicer was tested with version 0.1.0, and the file format has not changed since.
+- Opening the exports in the window of Bambu Studio. Its command line reads them, keeps every part in place, and saves them again. OrcaSlicer 2 opened the exports of five split models.
 - macOS and Linux on a real computer. GitHub builds the installers and runs the automatic tests and a self-test there, but nobody has used them yet.
 - A second Windows computer.

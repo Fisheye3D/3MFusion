@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "threemfusion"
-version = "0.5.0"
+version = "0.6.0"
 description = "3MFusion: split painted multicolor 3MF models into printable solid parts, and assemble models from separate parts."
 readme = "README.md"
 license = "LicenseRef-MIT-with-Commons-Clause"
@@ -21,6 +21,7 @@ dependencies = [
   "vtk>=9.4",
   "pyvista>=0.45",
   "pyvistaqt>=0.11",
+  "wgpu>=0.33",
 ]
 
 [project.optional-dependencies]

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import native
 from .register import Cancelled, Fit, Shape, align_seam, measure, refine, settle, swallowed
 
 SURFACE, OUTLINE, TRIANGLES, LAYOUT, FACES = "surface", "outline", "triangles", "layout", "faces"
@@ -27,10 +28,20 @@ class Proposal:
     seen: bool = False
 
 
+@native.jit
+def _mean_way(p, step, d):
+    total, n = 0.0, 0
+    for i in range(0, len(p), step):
+        x, y, z = p[i, 0], p[i, 1], p[i, 2]
+        total += np.sqrt((d[0, 0] * x + d[0, 1] * y + d[0, 2] * z + d[0, 3]) ** 2 + (d[1, 0] * x + d[1, 1] * y + d[1, 2] * z + d[1, 3]) ** 2 +
+                         (d[2, 0] * x + d[2, 1] * y + d[2, 2] * z + d[2, 3]) ** 2)
+        n += 1
+    return total / max(n, 1)
+
+
 def shift(a, b, shape: Shape) -> float:
     """How far apart two poses put the points of a shape, on average."""
-    p = shape.p[:: max(len(shape.p) // 200, 1)]
-    return float(np.linalg.norm(p @ (a - b)[:3, :3].T + (a - b)[:3, 3], axis=1).mean())
+    return _mean_way(shape.p, max(len(shape.p) // 200, 1), np.ascontiguousarray(a - b))
 
 
 def same_pose(a, b, shape: Shape) -> bool:
@@ -54,6 +65,7 @@ class Evidence:
         self.version: dict = {}                             # (fixed, moving) -> how often its fits changed
         self.whole: list = []                               # places of groups that a search of the grown figure found
         self.cache: dict = {}
+        self.proposed: list = []                            # [(score, pose)] of what places() last had to choose from, best first
         self.checked = 0
 
     def add(self, a: int, b: int, m, worth: float, kind: str):
@@ -74,8 +86,9 @@ class Evidence:
                 if not p.seen and p.worth > 0.15 * x[0].worth:
                     p.seen = True
                     todo.setdefault((p.fixed, p.moving), []).append(p)
-        for (a, b), x in todo.items():
-            self._check(a, b, x)
+        if len(todo) > 1:
+            native.shared(lambda i: self.shape(i).ready(), sorted({i for pair in todo for i in pair}))
+        native.shared(lambda x: self._check(*x[0], x[1]), todo.items())     # every pair is a matter of its own
         return bool(todo)
 
     def _check(self, a: int, b: int, new: list):
@@ -100,15 +113,19 @@ class Evidence:
                 m[k] = p.matrix
         got = []
         for k in np.argsort(-score):
-            if score[k] <= max(0.25 * score.max(), 0) or len(got) >= 6:
+            if score[k] <= max(0.25 * score.max(), 0) or len(got) >= 12:
                 break
+            if len(got) >= 6 and (fresh[k].kind != OUTLINE or score[k] < 0.6 * score.max()):
+                continue                            # only a row of equal holes is looked at in full
             twin = next((x for x in got if same_pose(m[k], x[0], moving)), None)
             if twin:
                 twin[1].add(fresh[k].kind)
+            elif len(got) >= 6 and any(looks_same(m[k], x[0], moving) for x in got):
+                continue                            # a round plug in another of its turns is no other hole
             else:
                 got.append((m[k], {fresh[k].kind}))
-        for q, kinds in got:
-            f = self.fine(fixed, moving, q, near if not kinds & {OUTLINE, TRIANGLES, FACES} else 0.5)
+        fits = native.shared(lambda x: self.fine(fixed, moving, x[0], *((near,) if not x[1] & {OUTLINE, TRIANGLES, FACES} else (0.5, True))), got)
+        for f, (q, kinds) in zip(fits, got):
             twin = next((x for x in old if same_pose(f.matrix, x[0].matrix, moving)), None)
             if twin:
                 twin[1].update(kinds)
@@ -119,9 +136,15 @@ class Evidence:
         old.sort(key=lambda x: -x[0].score)
         self.version[a, b] = self.version.get((a, b), 0) + 1
 
-    def fine(self, fixed, moving, m, reach=0.8) -> Fit:
+    def fine(self, fixed, moving, m, reach=0.8, exact=False) -> Fit:
+        """Settle a pose and measure it. exact: it comes from outlines or equal faces, or was settled before. A plug with a little room all around sits
+        in the middle of its hole there, and settling would only pull it against one of the walls."""
         self.checked += 1
         f = measure(fixed, moving, refine(fixed, moving, m, reach, points=4000, steps=14))
+        if exact and f.lock > 0.6 and f.overlap > 1:
+            q = measure(fixed, moving, m)
+            if q.score > 1.1 * f.score and q.overlap < 0.25 * f.overlap:
+                f = q
         if f.lock < 0.6 and f.area > 0:
             q = measure(fixed, moving, align_seam(fixed, moving, f.matrix))
             if q.score > 0.97 * f.score and q.flow >= f.flow:
@@ -147,7 +170,10 @@ class Evidence:
                 got.append(m[i])
         if self.cancelled():
             raise Cancelled()
-        return [f for f in (self.fine(core, k, q, near) for q in got) if f.score > 0]
+        return [f for f in native.shared(lambda q: self.fine(core.ready(), k.ready(), q, near), got) if f.score > 0]
+
+    def version_of(self, at, own) -> int:
+        return sum(self.version.get((a, b), 0) + self.version.get((b, a), 0) for a in at for b in own)
 
     def promise(self, at, own) -> float:
         """The best that is known between two groups, without measuring anything."""
@@ -161,6 +187,31 @@ class Evidence:
 
     def places(self, core: Shape, at: dict, k: Shape, own: dict, allowed=lambda m: True, most: int = 4) -> list:
         """The best places of a group on another: [(Fit, kinds, how many pairs agree)]. at, own: {part: motion inside its group}"""
+        sets = self._sets(at, k, own, allowed)
+        out, tried, free = [], 0, False
+        self.proposed = [(s[1], s[0]) for s in sets[:12]]
+        ahead: dict = {}
+        for n, (m, score, kinds, pairs) in enumerate(sets[:60]):
+            # The first few may all be taken, as when the other arm sits in its socket already. Then the search goes on to a free one.
+            if tried >= (most if free else 6 * most) or (score < 0.3 * sets[0][1] and free):        # no rival
+                break
+            if any(looks_same(m, q.matrix, k) for q, *_ in out):       # a round peg in all its turns is one place
+                continue
+            tried += 1
+            if n not in ahead:                  # the next few as well, side by side
+                todo = range(n, min(n + most, len(sets)))
+                if len(todo) > 1:
+                    core.ready(), k.ready()
+                ahead.update(zip(todo, native.shared(lambda i: self._measured(core, at, k, own, sets[i][0], sets[i][3]), todo)))
+            f = ahead[n]
+            if f.score > 0 and not any(same_pose(f.matrix, q.matrix, k) or looks_same(f.matrix, q.matrix, k) for q, *_ in out):
+                out.append((f, kinds, max(len(pairs), 1)))
+                free = free or f.score > 0.3 * score
+        out.sort(key=lambda x: -x[0].score)
+        return out
+
+    def _sets(self, at: dict, k: Shape, own: dict, allowed=lambda m: True) -> list:
+        """The proposals for two groups, equal ones taken together, best first: [[pose, score, kinds, pairs]]"""
         found = []                      # (pose, score, kinds, pairs)
         for a, ma in at.items():
             for b, mb in own.items():
@@ -185,18 +236,15 @@ class Evidence:
             else:
                 sets.append([m, f.score, set(kinds), {pair: f} if pair else {}])
         sets.sort(key=lambda s: -s[1])
-        out, tried = [], 0
-        for m, score, kinds, pairs in sets[:60]:
-            if tried >= most or (score < 0.3 * sets[0][1] and out):          # no rival
-                break
-            if any(looks_same(m, q.matrix, k) for q, *_ in out):       # a round peg in all its turns is one place
-                continue
-            tried += 1
-            f = self._measured(core, at, k, own, m, pairs)
-            if f.score > 0 and not any(same_pose(f.matrix, q.matrix, k) or looks_same(f.matrix, q.matrix, k) for q, *_ in out):
-                out.append((f, kinds, max(len(pairs), 1)))
-        out.sort(key=lambda x: -x[0].score)
-        return out
+        return sets
+
+    def ahead(self, todo, most: int = 3):
+        """Measure the likeliest places of several groups side by side, so that places() finds them done.
+        todo: [(core, at, k, own)]"""
+        jobs = [(core, at, k, own, s[0], s[3]) for core, at, k, own in todo for s in self._sets(at, k, own)[:most]]
+        if len(jobs) > 1:
+            native.shared(lambda s: s.ready(), list({id(x): x for core, _, k, *_ in jobs for x in (core, k)}.values()))
+            native.shared(lambda x: self._measured(*x), jobs)
 
     def _measured(self, core, at, k, own, m, pairs) -> Fit:
         """The fit of the whole group there. Parts of the figure that are nowhere near change nothing, so the last result stays good."""
@@ -220,7 +268,7 @@ class Evidence:
         for q, f in self.cache.get(key, ()):
             if rel is not None and shift(q, rel, k) < 0.05:
                 return _carried(f, at[lead] @ f.matrix)
-        f = self.fine(core, k, m)
+        f = self.fine(core, k, m, exact=True)
         if lead is not None:
             self.cache.setdefault(key, []).append((rel, _carried(f, np.linalg.inv(at[lead]) @ f.matrix)))
         return f

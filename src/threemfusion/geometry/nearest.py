@@ -64,13 +64,25 @@ class SurfaceIndex:
         self.origin = (v.min(0) + v.max(0)) / 2 if len(v) else np.zeros(3)
         self.v = v - self.origin
         self.f = inv.reshape(-1, 3)
-        if normals is None:
+        self._normals = normals
+        self._scene = None
+
+    @property
+    def normals(self):
+        if self._normals is None:
             n = np.cross(self.v[self.f[:, 1]] - self.v[self.f[:, 0]], self.v[self.f[:, 2]] - self.v[self.f[:, 0]])
-            normals = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
-        self.normals = normals
-        self.scene = o3d.t.geometry.RaycastingScene()
-        if self.count:
-            self.scene.add_triangles(_T(self.v.astype(np.float32)), _T(self.f.astype(np.uint32)))
+            self._normals = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+        return self._normals
+
+    @property
+    def scene(self):
+        """Embree's search tree, built when it is first asked for: on millions of triangles that takes seconds."""
+        if self._scene is None:
+            s = o3d.t.geometry.RaycastingScene()
+            if self.count:
+                s.add_triangles(_T(self.v.astype(np.float32)), _T(self.f.astype(np.uint32)))
+            self._scene = s
+        return self._scene
 
     def closest(self, points: np.ndarray, exact: bool = True):
         """(distance, face index, closest point - query point).

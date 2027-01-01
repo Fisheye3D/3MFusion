@@ -113,7 +113,7 @@ def test_a_part_that_floats_beside_the_others_stays_there(tmp_path):
     parts = [*tower()[:3], body(m3.Manifold.sphere(6, 32), "Moon").moved(turn((0, 0, 1), 0, (45, 5, 30)))]
     d = read_any(bambu_file(tmp_path / "m.3mf", parts, plates(parts), [np.eye(4)] * 4))
     r = asm.assemble(d.parts, budget=60)
-    assert [q.basis for q in r.placements] == [asm.SAVED] * 4 and r.placements[3].confidence < 0.9
+    assert [q.basis for q in r.placements] == [asm.SAVED] * 3 + [asm.UNCERTAIN]        # it stays, and nothing confirms it
     assert error(d.parts, matrices(r), plates(parts)) < 1e-3
 
 
@@ -454,3 +454,24 @@ def test_a_snug_place_without_an_outline_is_no_proof():
     c, why = asm.confidence(replace(good, seam=0.17), 0, 460, False)
     assert asm.LIKELY < c < asm.SURE and "outline" in why
     assert asm.confidence(replace(good, seam=0.0, share=0.8), 0, 160, False)[0] > asm.SURE      # an eye in its socket
+
+
+@pytest.mark.parametrize("seed", [3, 4])
+def test_sections_on_square_plugs_go_together(seed):
+    """Seed 3 needs the right turn of a square plug, seed 4 a plug that leaves a hole to the section that belongs there. 0.5.0 failed both."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parents[1] / "benchmarks"))
+    from models import plug_cases
+    from run import judge
+    case = next(m for m in plug_cases(seed) if m.__defaults__[-1] == "plug-3-sections")()
+    x = judge(case, asm.assemble(case.parts, budget=300))
+    assert x["right"] == x["parts"] == 8 and not x["wrong_sure"]
+
+
+def test_of_two_parts_in_one_place_only_one_is_certain():
+    from types import SimpleNamespace as N
+    pieces = {i: N(volume=1000.0) for i in range(4)}
+    result = [N(basis=asm.MATCHED, area=500), N(basis=asm.MATCHED, area=90), N(basis=asm.SAVED, area=10), N(basis=asm.MATCHED, area=300)]
+    fits = {(0, 1): N(overlap=200.0), (0, 2): N(overlap=30.0), (2, 3): N(overlap=80.0)}
+    assert asm._cutting(fits, result, pieces) == [1, 3]         # less surface holds part 1, and the file itself says where part 2 is

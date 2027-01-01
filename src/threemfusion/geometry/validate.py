@@ -37,6 +37,7 @@ class SplitReport:
     color_border_error: float = 0.0     # mm, 99th percentile distance of wrongly colored surface from its border
     color_border_max: float = 0.0       # mm, largest such distance found
     color_area_error: float = 0.0       # share of the painted area that ended up in another color
+    unowned_area: float = 0.0           # mm2 of the painted outside that lies in no part
     clearance_volume: float = 0.0       # removed on purpose
     lost: list = field(default_factory=list)    # painted areas that took another color: (label, mm2, points)
     problems: list[str] = field(default_factory=list)
@@ -82,6 +83,23 @@ def sample(v, f, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
     return t[:, 0] + r[:, :1] * (t[:, 1] - t[:, 0]) + r[:, 1:] * (t[:, 2] - t[:, 0]), i
 
 
+def _normals(v, f):
+    n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+
+
+def outside_moved(parts: SurfaceIndex, original: SurfaceIndex, points, normals) -> float:
+    """How far the outside of the original lies from the parts at most.
+    `points` lie on the original, each with the normal of its face.
+
+    A mesh can fold into itself and carry sheets that lie inside its own solid.
+    Cutting may dissolve those. They are not the outside, so only points with
+    material on one side and air on the other count."""
+    far = np.flatnonzero(parts.closest(points)[0] > 1e-3)
+    buried = original.inside(points[far] + 2e-3 * normals[far]) & original.inside(points[far] - 2e-3 * normals[far])
+    return parts.largest_distance(np.delete(points, far[buried], 0))
+
+
 def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Part], paint: Paint | None = None,
                 expected_colors: np.ndarray | None = None, samples: int = 200_000,
                 resolution: float = 0.35) -> SplitReport:
@@ -116,12 +134,12 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
 
     rng = np.random.default_rng(1)
     ov, of = to_arrays(original)
-    pts, _ = sample(ov, of, samples, rng)
+    pts, of_face = sample(ov, of, samples, rng)
     arrays = [to_arrays(s) for s in solids]
     off = np.cumsum([0] + [len(v) for v, _ in arrays])
     allv = np.concatenate([v for v, _ in arrays])
     allf = np.concatenate([f + o for (_, f), o in zip(arrays, off)])
-    r.surface_deviation = SurfaceIndex(allv, allf).largest_distance(pts)
+    r.surface_deviation = outside_moved(SurfaceIndex(allv, allf), SurfaceIndex(ov, of), pts, _normals(ov, of[of_face]))
     if r.surface_deviation > 0.01:
         r.problems.append("the outside moved by up to %.3f mm" % r.surface_deviation)
 
@@ -129,9 +147,7 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
         want = paint.labels if expected_colors is None else expected_colors
         q, qi = sample(paint.vertices, paint.faces, samples, rng)
         # Step just under the surface, so that only the part that owns it is there.
-        n = np.cross(paint.vertices[paint.faces[:, 1]] - paint.vertices[paint.faces[:, 0]],
-                     paint.vertices[paint.faces[:, 2]] - paint.vertices[paint.faces[:, 0]])
-        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+        n = _normals(paint.vertices, paint.faces)
         got = np.full(len(q), -1)
         inner = q - n[qi] * 2e-3
         for (v, f), p in zip(arrays, parts):
@@ -142,6 +158,13 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
                 _, fid, _ = SurfaceIndex(p.paint.vertices, p.paint.faces).closest(q[hit])
                 got[hit] = p.paint.labels[fid]
         known = got >= 0
+        none = np.flatnonzero(~known)           # in no part. A sheet that lies inside the solid is not the outside
+        whole = SurfaceIndex(ov, of)
+        none = none[whole.inside(inner[none]) & ~whole.inside(q[none] + n[qi[none]] * 2e-3)] if len(none) else none
+        each = float(face_areas(paint.vertices, paint.faces).sum()) / len(q)
+        r.unowned_area = len(none) * each
+        if r.unowned_area > max(0.5, 1e-4 * each * len(q)):
+            r.problems.append("%.2f mm² of the painted surface lies in no part" % r.unowned_area)
         wrong = known & (got != want[qi])
         r.color_area_error = float(wrong.sum() / max(known.sum(), 1))
         ids, info = regions(Paint(paint.vertices, paint.faces, want, paint.parent))
