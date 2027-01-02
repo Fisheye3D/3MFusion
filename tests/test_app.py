@@ -6,7 +6,7 @@ import pytest
 from fixtures import PALETTE, painted_sphere, two_color_cube
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QDialog, QApplication, QMessageBox, QPushButton
 
 from threemfusion.app.widgets import Spinner
 from threemfusion.geometry.validate import check_part
@@ -22,6 +22,8 @@ def win(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes if len(a) < 4 else QMessageBox.Discard)
     shown = QMessageBox.show
     monkeypatch.setattr(QMessageBox, "show", lambda b: (b.setAttribute(Qt.WA_DontShowOnScreen), shown(b))[1])     # nor its messages
+    from threemfusion.app.objects_dialog import ObjectsDialog
+    monkeypatch.setattr(ObjectsDialog, "show", lambda d: (d.setAttribute(Qt.WA_DontShowOnScreen), QDialog.show(d))[1])
     w = MainWindow(QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat), recover=False)
     w.autosave_path = tmp_path / "recovery.3mfusion"
     w.setAttribute(Qt.WA_ShowWithoutActivating)

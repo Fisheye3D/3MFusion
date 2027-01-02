@@ -63,6 +63,18 @@ for k, p in enumerate(w.session.doc.parts):
     parts.append(p.moved(t))
 pal = list(w.session.doc.palette)
 write_3mf(parts, pal, str(out / "loose.3mf"), assembled=False)
+# the same file with the complete figure in one object beside the parts
+from threemfusion.app.objects_dialog import ObjectsDialog
+from threemfusion.model import Part
+made = ObjectsDialog.__init__
+def unseen(self, *a, **k):
+    made(self, *a, **k); self.setAttribute(Qt.WA_DontShowOnScreen)
+ObjectsDialog.__init__ = unseen
+done = w.session.doc.parts; n = np.cumsum([0] + [len(p.vertices) for p in done])
+whole = Part("Complete figure", np.vstack([p.vertices for p in done]) + [400, 0, 0], np.vstack([p.faces + k for p, k in zip(done, n)]), 0)
+write_3mf([*parts, whole], pal, str(out / "versions.3mf"), assembled=False)
+fresh(); w.import_files([str(out / "versions.3mf")]); wait(); w.set_workspace(1); w.asm.auto(ask=True); wait()
+d = w.asm.objects; d.resize(900, 330); wait(); d.grab().save(str(out / "objects.png")); d.reject(); wait()
 fresh(); w.import_files([str(out / "loose.3mf")]); wait(); w.set_workspace(1); shot("loose")
 w.picture.load([str(real)]); wait(); w._show_pictures(); shot("picture"); w.picture.clear(); w._show_pictures()
 def stand_up(parts):

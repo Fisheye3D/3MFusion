@@ -163,6 +163,15 @@ def split(parts, rows, palette, settings: SplitSettings, colors, region_sel, pro
                 area, palette[c].name), at, "The shape is complete. A finer quality or a wider painted area keeps the color.") for c, area, at in rep.lost[:40]]
             if len(rep.lost) > 40:
                 notes.append("%s: %d more painted areas were too fine for the cut." % (p.name, len(rep.lost) - 40))
+            for c in sorted({x[0] for x in rep.specks}):
+                own = [x for x in rep.specks if x[0] == c]
+                issues.append(Issue(p.name, "lost specks", "%s of %s, together %.3f mm² and at most %.3f mm² each, took the color around them" % (
+                    "1 tiny spot" if len(own) == 1 else "%d tiny spots" % len(own), palette[c].name, sum(x[1] for x in own), own[0][1]),
+                    np.concatenate([x[2] for x in own]), "The shape is complete. Such a spot has next to nothing behind it, so it cannot be a part of its own, "
+                    "and it is far finer than a nozzle can print."))
+            if rep.buried:
+                notes.append("%s: %s (%.3f mm² in all) in folds inside the model, where nobody can see them. No part carries their color." % (
+                    p.name, "1 tiny painted spot lies" if len(rep.buried) == 1 else "%d tiny painted spots lie" % len(rep.buried), sum(x[1] for x in rep.buried)))
         reports.append((p.name, rep))
         notes += ["%s: %s" % (p.name, x) for x in r.notes]
         out += r.parts
@@ -221,36 +230,6 @@ def smooth(parts, rows, strength, colors, grow, progress, cancelled) -> Outcome:
         notes.append("%s: borders moved by up to %.2f mm." % (p.name, r.max_shift))
         out[i] = replace(p, paint=r.paint)
     return Outcome(out, "Border smoothing", notes=notes, details={"strength": strength, "grow": {str(k): v for k, v in grow.items()}})
-
-
-def stray_spots(parts, rows, palette, level, colors, progress, cancelled) -> Outcome:
-    """Color Split AI Assist: propose the color around them for spots that look like leftovers of a conversion. The
-    paint of the project only changes when the user keeps the proposal."""
-    from ..geometry import details, stray      # not loaded unless somebody uses it
-    out, notes, found, area, rows_, changed = list(parts), [], 0, 0.0, [], {}
-    rgb = [c.rgb for c in palette]
-    for n, i in enumerate(rows):
-        p = parts[i]
-        if cancelled():
-            from ..geometry.implicit import Cancelled
-            raise Cancelled()
-        if p.paint is None or len(p.used_colors()) < 2:
-            continue
-        progress(n / len(rows), "Looking for stray spots on %s" % p.name)
-        d, which = stray.find(p.paint, rgb, level, colors)
-        if not len(which):
-            continue
-        out[i] = replace(p, paint=details.absorb(p.paint, d, which))
-        found += len(which)
-        area += float(d.area[which].sum())
-        for name, k, a in d.count(which, palette):
-            old = changed.get(name, (0, 0.0))
-            changed[name] = (old[0] + k, old[1] + a)
-    if not found:
-        raise ValueError("The AI found no stray spots. The paint stays as it is.")
-    notes.append("The AI calls %d spots stray, %.1f mm\u00b2 together. Please compare with Show original before you keep it." % (found, area))
-    notes.append("They would take the color around them: %s." % details.words(sorted(((k, *v) for k, v in changed.items()), key=lambda x: -x[2])))
-    return Outcome(out, "Stray spots", notes=notes, details={"level": level, "spots": found, "area": area})
 
 
 def fix(parts, rows, mode, value, progress, cancelled) -> Outcome:

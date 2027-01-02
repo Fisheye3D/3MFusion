@@ -27,8 +27,9 @@ def _note(q: Part, name_of, basis=None) -> dict:
             "gap": round(q.gap, 3), "others": [[m.ravel().tolist(), round(float(c), 3)] for m, c in q.others], "group": int(q.group), "extra": q.extra, **({"version": True} if q.version else {})}
 
 
-def auto_assemble(parts, rows, use_saved, every, budget, progress, cancelled) -> Outcome:
-    r = asm.assemble(parts, rows, use_saved, every, budget, progress, cancelled)
+def auto_assemble(parts, rows, use_saved, every, budget, progress, cancelled, sorted_out=None, use=None) -> Outcome:
+    """`sorted_out` and `use`: what the objects of the file are, and which of them somebody chose. See assemble()."""
+    r = asm.assemble(parts, rows, use_saved, every, budget, progress, cancelled, sorted_out, use)
     motions = _spread(parts, rows, r)
     out = list(parts)
     for i in rows:
@@ -50,7 +51,7 @@ def auto_assemble(parts, rows, use_saved, every, budget, progress, cancelled) ->
         notes.append("The largest assembly holds %d parts. The others stand beside it." % n)
     if len(rows) < len(every_row):
         k = len(every_row) - len(rows)
-        notes.append("%d %s another version of the others and %s not used. Nothing was removed." % ((k, "part is", "was") if k == 1 else (k, "parts are", "were")))
+        notes.append("%d %s not used, because %s not belong to the same figure. Nothing was removed." % ((k, "object was", "it does") if k == 1 else (k, "objects were", "they do")))
     for i in rows:
         q = r.placements[i]
         if q.extra:
@@ -62,10 +63,10 @@ def auto_assemble(parts, rows, use_saved, every, budget, progress, cancelled) ->
     return o
 
 
-def assemble_with_pictures(parts, rows, use_saved, every, budget, palette, items, progress, cancelled) -> Outcome:
+def assemble_with_pictures(parts, rows, use_saved, every, budget, palette, items, progress, cancelled, sorted_out=None, use=None) -> Outcome:
     """Automatic assembly. Then the pictures decide, as far as they can, between the places that fit an uncertain part."""
     share = 0.92 if items else 1.0
-    o = auto_assemble(parts, rows, use_saved, every, budget, lambda f, m="": progress(share * f, m), cancelled)
+    o = auto_assemble(parts, rows, use_saved, every, budget, lambda f, m="": progress(share * f, m), cancelled, sorted_out, use)
     left = open_ends([o.parts[i] for i in rows])
     if not items or not left or not left["choice"]:
         return o
@@ -292,7 +293,7 @@ class Check:
         other = sum(bool(p.get("version")) and p.get("status") == asm.UNPLACED for p in self.placements)
         sure = sum(s in (asm.SAVED, asm.CONNECTOR, asm.MATCHED, asm.KEPT) for s in st)
         t = ["Parts: %d" % len(self.rows),
-             "Placed with certainty: %d, best guess: %d, no place found: %d, possible extras: %d, another version: %d, placed by hand or as imported: %d" % (
+             "Placed with certainty: %d, best guess: %d, no place found: %d, possible extras: %d, not used: %d, placed by hand or as imported: %d" % (
                  sure, st.count(asm.UNCERTAIN), st.count(asm.UNPLACED) - more - other, more, other, sum(s is None or s == "manual" for s in st)),
              "Separate assemblies: %d" % len(self.groups),
              "Mating surfaces: %d pairs, %.0f mm²" % (sum(f.area > 1 for f in self.contacts.values()), sum(f.area for f in self.contacts.values())),

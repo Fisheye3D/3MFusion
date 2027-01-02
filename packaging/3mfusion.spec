@@ -23,6 +23,6 @@ exe = EXE(pyz, a.scripts, exclude_binaries=True, name="3MFusion", console=False,
 coll = COLLECT(exe, a.binaries, a.datas, name="3MFusion", upx=False)
 if sys.platform == "darwin":
     app = BUNDLE(coll, name="3MFusion.app", icon=icon, bundle_identifier="io.github.3mfusion",
-                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "0.6.0",
+                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "0.6.1",
                              "CFBundleDocumentTypes": [{"CFBundleTypeName": "3D model", "CFBundleTypeRole": "Editor",
                                                         "CFBundleTypeExtensions": ["3mf", "stl", "obj", "3mfusion"]}]})

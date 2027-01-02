@@ -12,8 +12,7 @@ from .widgets import Panel, button, choice, label, number
 
 CORES = os.cpu_count() or 1
 DEFAULTS = {"theme": "dark", "mouse": "3mfusion", "upright": False, "wheel_reversed": False, "zoom_to_mouse": False, "turn_speed": 100, "zoom_speed": 100,
-            "cores": CORES, "gpu": True, "tell_left_over": True, "tell_done": True, "autosave": 2,
-            "split_ai": False}
+            "cores": CORES, "gpu": True, "tell_left_over": True, "tell_done": True, "autosave": 2}
 
 
 def read(prefs, name):
@@ -72,11 +71,6 @@ class OptionsPanel(Panel):
                               "The places it finds are the same without it. Switch it off when the screen stutters or your graphics driver causes trouble.")
         self.add(label("Both only change how long the work takes. Changes count from the next time you press a button.", "muted"))
 
-        self.section("Color splitting")
-        self.split_ai = self.check("Color Split AI Assist (experimental)", "split_ai", "Adds a button to the Split workspace that looks for stray spots in the paint.\nIt comes with the program, needs no "
-                                   "download and works on this computer only.\nOff means that nothing of it is loaded.")
-        self.add(label("Helps with models whose colors came from a picture. It never changes the paint by itself: you see what it would do, and keep it or not.", "muted"))
-
         self.section("Assembly")
         self.left_over = self.check("Show a message when parts are left over", "tell_left_over", "After an automatic assembly, explains how to place the remaining parts by hand")
 
@@ -114,7 +108,7 @@ class OptionsPanel(Panel):
         for box, name in ((self.turn, "turn_speed"), (self.zoom, "zoom_speed"), (self.cores, "cores")):
             box.setValue(get(name))
         for box, name in ((self.upright, "upright"), (self.reverse, "wheel_reversed"), (self.to_mouse, "zoom_to_mouse"), (self.gpu, "gpu"),
-                          (self.left_over, "tell_left_over"), (self.done, "tell_done"), (self.split_ai, "split_ai")):
+                          (self.left_over, "tell_left_over"), (self.done, "tell_done")):
             box.setChecked(get(name))
         self.mouse_help.setText(MICE[self.mouse.currentData()][1])
         self.quiet = False
@@ -138,7 +132,6 @@ class OptionsPanel(Panel):
         get, v = (lambda k: read(self.w.prefs, k)), self.w.view
         v.mouse = get("mouse") if get("mouse") in MICE else "3mfusion"
         v.upright, v.wheel_reversed, v.zoom_to_mouse = get("upright"), get("wheel_reversed"), get("zoom_to_mouse")
-        self.w.stray_row.setVisible(get("split_ai"))
         v.turn_speed, v.zoom_speed = (min(max(get(k), 25), 400) / 100 for k in ("turn_speed", "zoom_speed"))
 
     def reset(self):

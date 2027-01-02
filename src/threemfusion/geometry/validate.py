@@ -8,7 +8,7 @@ import numpy as np
 
 from ..model import Paint, Part
 from .nearest import LineIndex, SurfaceIndex
-from .solid import Diagnosis, Shells, diagnose, from_arrays, to_arrays
+from .solid import SELF_CHECK_LIMIT, Diagnosis, Shells, crossing_faces, diagnose, from_arrays, to_arrays
 from .surface import boundary_segments, face_areas, regions
 
 
@@ -39,13 +39,20 @@ class SplitReport:
     color_area_error: float = 0.0       # share of the painted area that ended up in another color
     unowned_area: float = 0.0           # mm2 of the painted outside that lies in no part
     clearance_volume: float = 0.0       # removed on purpose
+    crossings: int = 0                  # triangle pairs in the parts that pass through each other
+    crossings_before: int = 0           # the same in the original, before it was cut
     lost: list = field(default_factory=list)    # painted areas that took another color: (label, mm2, points)
+    specks: list = field(default_factory=list)  # the same for areas up to SPECK, all of them looked at: (label, mm2, points)
+    buried: list = field(default_factory=list)  # such areas that lie in a fold inside the solid, where no part can show them
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.problems and all(p.ok for p in self.parts)
+
+
+SPECK = 0.2         # mm2. Painted areas up to this size are too small for the samples and are looked at one by one
 
 
 def check_part(v, f, full: bool = True) -> PartReport:
@@ -134,6 +141,11 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
 
     rng = np.random.default_rng(1)
     ov, of = to_arrays(original)
+    r.crossings = sum(p.diagnosis.self_intersections or 0 for p in r.parts)
+    if r.crossings and len(of) <= SELF_CHECK_LIMIT:
+        r.crossings_before = len(crossing_faces(ov, of))
+        r.warnings.append("%d triangle pairs cross each other in the parts. The model had %d before the split, so %s." % (
+            r.crossings, r.crossings_before, "they came with the file" if r.crossings <= r.crossings_before else "%d are new" % (r.crossings - r.crossings_before)))
     pts, of_face = sample(ov, of, samples, rng)
     arrays = [to_arrays(s) for s in solids]
     off = np.cumsum([0] + [len(v) for v, _ in arrays])
@@ -148,18 +160,35 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
         q, qi = sample(paint.vertices, paint.faces, samples, rng)
         # Step just under the surface, so that only the part that owns it is there.
         n = _normals(paint.vertices, paint.faces)
-        got = np.full(len(q), -1)
-        inner = q - n[qi] * 2e-3
+        # The specks follow the samples, one point for each of their faces.
+        ids, info = regions(Paint(paint.vertices, paint.faces, want, paint.parent))
+        size = np.array([x["area"] for x in info])
+        fine = np.flatnonzero(size[ids] <= SPECK)
+        spot = np.concatenate([q, paint.vertices[paint.faces[fine]].mean(1)])
+        inner = spot - n[np.concatenate([qi, fine])] * 2e-3
+        got = np.full(len(spot), -1)
         for (v, f), p in zip(arrays, parts):
             hit = SurfaceIndex(v, f).inside(inner)
             if p.paint is None:
                 got[hit] = p.color
             else:
-                _, fid, _ = SurfaceIndex(p.paint.vertices, p.paint.faces).closest(q[hit])
+                _, fid, _ = SurfaceIndex(p.paint.vertices, p.paint.faces).closest(spot[hit])
                 got[hit] = p.paint.labels[fid]
+        whole = SurfaceIndex(ov, of)
+        if len(fine):
+            weight = face_areas(paint.vertices, paint.faces)[fine]
+            total = np.bincount(ids[fine], weight, len(info))
+            kept = np.bincount(ids[fine], weight * (got[len(q):] == want[fine]), len(info))
+            seen = whole.inside(inner[len(q):]) & ~whole.inside(2 * spot[len(q):] - inner[len(q):])
+            shown = np.bincount(ids[fine], weight * seen, len(info))
+            for k in np.flatnonzero((total > 0) & (kept < 0.5 * total)):
+                (r.specks if shown[k] > 0.5 * total[k] else r.buried).append((info[k]["label"], info[k]["area"], spot[len(q):][ids[fine] == k]))
+            r.specks.sort(key=lambda x: -x[1])
+            r.buried.sort(key=lambda x: -x[1])
+        got = got[:len(q)]
+        inner = inner[:len(q)]
         known = got >= 0
         none = np.flatnonzero(~known)           # in no part. A sheet that lies inside the solid is not the outside
-        whole = SurfaceIndex(ov, of)
         none = none[whole.inside(inner[none]) & ~whole.inside(q[none] + n[qi[none]] * 2e-3)] if len(none) else none
         each = float(face_areas(paint.vertices, paint.faces).sum()) / len(q)
         r.unowned_area = len(none) * each
@@ -167,11 +196,10 @@ def check_split(original: m3.Manifold, solids: list[m3.Manifold], parts: list[Pa
             r.problems.append("%.2f mm² of the painted surface lies in no part" % r.unowned_area)
         wrong = known & (got != want[qi])
         r.color_area_error = float(wrong.sum() / max(known.sum(), 1))
-        ids, info = regions(Paint(paint.vertices, paint.faces, want, paint.parent))
         there = np.bincount(ids[qi[known]], minlength=len(info))
         gone = np.bincount(ids[qi[wrong]], minlength=len(info))
         for k in np.flatnonzero((there >= 4) & (gone > 0.75 * there)):
-            if info[k]["area"] > 0.2:
+            if info[k]["area"] > SPECK:
                 r.lost.append((info[k]["label"], info[k]["area"], q[wrong & (ids[qi] == k)]))
         r.lost.sort(key=lambda x: -x[1])
         seg = boundary_segments(Paint(paint.vertices, paint.faces, want, paint.parent))

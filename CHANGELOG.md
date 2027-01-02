@@ -1,5 +1,23 @@
 # Changes
 
+## 0.6.1
+
+- Two equal loose plugs could both end up in the same joint. Then that joint did not close, the next one had no plug, and parts stayed apart or were only guessed. Now a plug tries the next hole before anything is guessed. Which hole a plug took first depended on tiny differences between computers, so this could happen on any system.
+- Before the search, the app sorts the objects of a file: part, connector, another version, complete figure, optional part, printed note, leftover. When something would be left out, a list opens that gives the reason for each object, and you choose with tick boxes. **Choose objects...** opens it at any time.
+- A large body with small parts around it is no longer taken for the complete figure. 0.6.0 left out the body of one real model that way.
+- The complete figure beside its parts is also recognized when nothing in the file is called after it: it has as much material as all the parts together.
+- When a loose plug sits in both halves of a joint, the joint cannot close. Where one pair of halves clearly fits best, the app now takes one of the plugs out and closes it. If nothing but the plug shows the place, it stays a guess.
+- A few parts that hold each other but hang in the air beside the figure could be counted as certain. Now they are a guess.
+- Two loose pins are no longer joined to each other end to end. Pins that find no hole are no longer called second copies.
+- A part whose stored place cuts only a little into its neighbor is kept there as a guess, when the other parts are all where the file has them. Before, it was left without a place.
+- The same object once painted and once plain in one file counts as two versions, not as two parts.
+- Some files show the figure in the slicer's assembly view only roughly, with the parts a little apart. When the parts already placed agree with such a view, the app now looks for the others close to where it has them. That found both hind feet of a real figure that stayed apart before, and it tells two equal holes apart.
+- After a split, every tiny painted spot is checked one by one. Spots that took the color around them are listed with their place, and spots buried in folds of the model are counted.
+- The check says how many crossing triangles were in the model already, and how many are new.
+- The experimental Color Split AI Assist is gone. On 21 real painted models nearly everything it found was narrower than a 0.4 mm nozzle, which **Smallest detail** handles already, and on one figure it took painted shadow lines for specks.
+- On systems with a wider font, the Options column no longer cuts off its texts.
+- The tests allow slow computers more time.
+
 ## 0.6.0
 
 ### Splitting by color

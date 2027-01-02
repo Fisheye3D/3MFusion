@@ -33,7 +33,6 @@ jobs:
     permissions: {contents: write}
     with: {os: macos-15, name: mac-apple-silicon, python: "3.13", lock: requirements.lock}
   mac-intel:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}         # held back: two assembly tests fail there
     uses: ./.github/workflows/system.yml
     permissions: {contents: write}
     with: {os: macos-15-intel, name: mac-intel, python: "3.12", lock: requirements-intel-mac.lock}

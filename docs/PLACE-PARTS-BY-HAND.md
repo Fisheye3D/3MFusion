@@ -11,7 +11,8 @@ the remaining parts yourself. It usually takes two clicks for each part. You sho
 - The part fits in many places equally well, such as a flat piece on a large smooth surface.
 - The designer left a wide gap between the parts, or changed one of the surfaces.
 - The part does not belong in your figure. Many downloads hold spare parts, loose connectors or a second version of a part.
-  The app marks those as **Extra?** when it can tell.
+  The app marks those as **Extra?** or **Not used** when it can tell. Was a part you need left out? Press **Choose objects...**,
+  tick it, and press **Put the ticked ones together**.
 
 A part without a place is reported openly. Nothing is hidden, deleted or changed. The model is complete only when you have placed
 the parts that belong in it.

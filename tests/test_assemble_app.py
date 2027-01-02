@@ -305,8 +305,8 @@ def test_pictures_inside_the_file_are_used_without_asking(win, qtbot, tmp_path):
 
     w.asm.saved.setChecked(False)
     w.asm.b_auto.click()
-    assert "may take a while" in w.log.toPlainText()
     wait(qtbot, w)
+    assert "may take a while" in w.log.toPlainText()
     assert w.picture.current["inner"].endswith("photo.png")
     w.keep_preview()
     a, b = w.session.doc.parts
@@ -408,3 +408,53 @@ def test_left_over_parts_are_announced_with_a_way_to_go_on(win, monkeypatch):  #
     w.asm.not_again.setChecked(True)
     w.asm.tell_left_over([part(asm.UNPLACED)])
     assert w.asm.left_over is None
+
+
+def test_the_list_of_objects_shows_what_is_left_out(win, qtbot):  # noqa: F811
+    from test_versions import both
+    w = win
+    w.session.begin("Test")
+    w.session.doc.parts = both()
+    w.session.doc.palette = [Color("Red", (200, 60, 60))]
+    w.session.commit()
+    w.set_workspace(1)
+    w.asm.b_auto.click()
+    wait(qtbot, w)
+    d = w.asm.objects
+    assert w.preview is None and d is not None and d.isVisible()           # nothing starts before somebody has seen the list
+    assert [i for i, on in d.use().items() if on] == [0, 1, 2] and "3 of 6" in d.text.text()
+    first = d.list.topLevelItem(0)
+    assert first.text(2) == "Another version" and "already put together" in first.text(4)
+    d.list.itemClicked.emit(first, 1)
+    assert w.selected_rows() == [first.data(0, 256)]
+    d.set(dict.fromkeys(range(6), False))
+    assert not d.go.isEnabled()
+    d.set(d.suggested)
+    d.go.click()
+    wait(qtbot, w)
+    assert w.asm.objects is None and w.preview is not None
+    w.keep_preview()
+    assert columns(w, 1)[3:] == ["Not used"] * 3
+
+    w.asm.b_objects.click()                 # and once more, now with the other ones
+    wait(qtbot, w)
+    d = w.asm.objects
+    d.set({i: i > 2 for i in range(6)})
+    d.go.click()
+    wait(qtbot, w)
+    w.keep_preview()
+    assert columns(w, 1)[:3] == ["Not used"] * 3
+
+
+def test_the_list_stays_away_when_everything_belongs_together(win, qtbot, tmp_path):  # noqa: F811
+    w, parts = win, tower()
+    load(w, qtbot, bambu_file(tmp_path / "t.3mf", parts, [turn((0, 0, 1), 25 * k, (60 * k, 5, 0)) for k in range(5)], [np.eye(4)] * 5))
+    w.asm.b_auto.click()
+    wait(qtbot, w)
+    assert w.asm.objects is None and w.preview is not None
+    w.discard_preview()
+    w.asm.b_objects.click()
+    wait(qtbot, w)
+    assert w.asm.objects.isVisible() and all(w.asm.objects.use().values())
+    w.asm.objects.reject()
+    assert w.asm.objects is None and w.preview is None

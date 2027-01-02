@@ -3,7 +3,7 @@ import numpy as np
 import trimesh as tm
 
 from threemfusion.geometry import assemble as asm
-from threemfusion.model import Part
+from threemfusion.model import Paint, Part
 
 
 def cut():
@@ -41,7 +41,7 @@ def test_a_finished_copy_is_set_aside_and_shows_the_places():
     for i in (1, 2):
         true = np.linalg.norm(parts[3].vertices.mean(0) - parts[3 + i].vertices.mean(0))
         assert abs(np.linalg.norm((where[0] - where[i])[:3]) - true) < 0.1
-    assert any("another version" in n for n in r.notes)
+    assert any("another version" in n for n in r.notes) and any("Choose objects" in n for n in r.notes)
 
 
 def test_choosing_the_finished_copy_uses_it():
@@ -101,6 +101,18 @@ def test_the_figure_the_others_are_called_after():
     assert not asm.versions.find(legs, range(4), lambda i, j: None).aside, "four equal feet are no figure and its parts"
 
 
+def test_the_complete_figure_beside_its_parts():
+    """Nothing is called after it here. Its material tells, and a name that says so allows for gaps between the parts."""
+    a, b, c = cut()
+    small = [part(q, n, k + 1) for k, (q, n) in enumerate(zip((a, b, c), ("hat", "left arm", "right arm")))]
+    whole = tm.boolean.union([a, b, c])
+    of = lambda m, name: asm.versions.find([part(m, name, 0), *small], range(4), lambda i, j: None)
+    v = of(whole, "thing")
+    assert set(v.aside) == {0} and v.kind[0] == asm.versions.FIGURE
+    whole.apply_scale(1.03)
+    assert not of(whole, "body").aside and set(of(whole, "Complete figure").aside) == {0}
+
+
 def test_a_part_of_about_the_same_size_is_not_the_whole():
     top, left, right = cut()
     both = tm.boolean.union([left, right])
@@ -139,3 +151,46 @@ def test_a_wrong_assembly_view_is_not_believed():
     marks = [asm.Placement(np.eye(4)) for _ in parts]
     asm._use_view(parts, layout, placed, asm._Pieces(parts), lambda i, b, c: setattr(marks[i], "basis", b), marks, lambda: False)
     assert marks[2].basis == asm.UNPLACED and placed.of[2] != placed.of[0]
+
+
+def test_a_body_is_not_taken_for_the_complete_figure():
+    """Its paws are called after it, but it is far more than all of them. Seen in a real file, where the body was left out."""
+    balls = [tm.creation.icosphere(2, r) for r in (20, 8, 7, 6)]
+    parts = [part(m, "Kitten.stl" if k == 0 else "Kitten_%d" % k, k, move=(60 * k, 0, 0)) for k, m in enumerate(balls)]
+    assert not asm.versions.find(parts, range(4), lambda i, j: None).aside
+    parts[0] = part(tm.creation.icosphere(2, 10.2), "Kitten.stl", 0)
+    v = asm.versions.find(parts, range(4), lambda i, j: None)
+    assert set(v.aside) == {0} and v.kind[0] == asm.versions.FIGURE
+
+
+def test_leftovers_beside_the_plates():
+    """A second copy that lies on no plate is not printed. A connector there may still be needed, so it stays and the list says where it lies."""
+    pin = tm.creation.cylinder(2.5, 12, sections=32)
+    top, left, right = cut()
+    parts = [part(top, "top", 0), part(left, "left", 1, move=(70, 0, 0)), part(right, "right", 2, move=(140, 0, 0)), part(pin, "pin", 3, move=(0, 90, 0)),
+             part(pin, "thing", 4, move=(40, 90, 0)), part(tm.creation.cylinder(3, 9, sections=32), "Connector-3", 5, move=(60, 90, 0)),
+             part(tm.creation.icosphere(2, 6), "nose", 6, move=(90, 90, 0))]
+    for p in parts[4:]:
+        del p.metadata["plate"]
+    s = asm.sort_out(parts)
+    assert set(s.other.aside) == {4} and s.kind[4] == asm.versions.LEFTOVER
+    assert s.kind[3] == s.kind[5] == asm.versions.CONNECTOR and "no plate" in s.why[5] and s.kind[6] == s.kind[0] == asm.versions.PART
+    assert "no plate" in s.why[4] and "'pin'" in s.why[4]
+
+
+def test_painted_and_plain_copy_of_one_object():
+    m = tm.creation.icosphere(3, 10)
+    parts = [part(m, "cup", 0), part(m, "cup", 1, move=(40, 0, 0))]
+    f = parts[0].faces
+    parts[0].paint = Paint(parts[0].vertices.copy(), f.copy(), (np.arange(len(f)) % 2).astype(np.int32), np.arange(len(f)))
+    s = asm.sort_out(parts)
+    assert set(s.other.aside) == {0} and "painted in 2 colors" in s.why[0]
+
+
+def test_a_choice_of_objects_beats_the_rules():
+    parts = both()
+    s = asm.sort_out(parts)
+    assert set(s.other.aside) == {3, 4, 5}
+    r = asm.assemble(parts, None, True, True, 300, sorted_out=s, use={i: i > 2 for i in range(6)})
+    assert all(r.placements[i].version and r.placements[i].extra == "you left it out" for i in range(3))
+    assert all(r.placements[i].basis in (asm.SAVED, asm.KEPT) for i in (3, 4, 5))

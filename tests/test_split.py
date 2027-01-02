@@ -100,6 +100,37 @@ def test_tiny_region_is_reported_not_faked():
     assert any("too small" in n or "no solid" in n for n in r.notes) or any(x.color == 1 for x in r.parts)
 
 
+def test_every_lost_speck_is_listed_with_its_place():
+    """Areas too small for the samples are looked at one by one. What lies inside the model is told apart from what shows."""
+    inside = trimesh.creation.box((0.05, 0.05, 0.05))
+    r = split_part(two_color_cube(), PALETTE, SplitSettings(resolution=H))
+    p = two_color_cube()
+    at = p.paint.vertices.mean(0) + inside.vertices                               # a tiny painted box deep in the cube
+    speck = Paint(np.concatenate([p.paint.vertices, at]), np.concatenate([p.paint.faces, inside.faces + len(p.paint.vertices)]),
+                  np.concatenate([p.paint.labels, np.full(12, 2, np.int32)]), None)
+    q = check_split(r.original, r.solids, r.parts, speck)
+    assert not q.specks and len(q.buried) == 1 and q.buried[0][0] == 2
+    top = p.paint.vertices[:, 2].max()
+    mid = p.paint.vertices.mean(0)
+    tri = np.array([[mid[0] - 3, mid[1] - 3, top], [mid[0] - 2.9, mid[1] - 3, top], [mid[0] - 3, mid[1] - 2.9, top]])
+    speck = Paint(np.concatenate([p.paint.vertices, tri]), np.concatenate([p.paint.faces, [[0, 1, 2]] + np.array(len(p.paint.vertices))]),
+                  np.concatenate([p.paint.labels, [2]]).astype(np.int32), None)
+    q = check_split(r.original, r.solids, r.parts, speck)
+    assert not q.buried and len(q.specks) == 1 and np.allclose(q.specks[0][2].mean(0), tri.mean(0), atol=0.01)
+
+
+def test_crossing_walls_of_the_file_are_told_apart_from_new_ones():
+    from types import SimpleNamespace as N
+    r = split_part(two_color_cube(), PALETTE, SplitSettings(resolution=H))
+    assert not any("cross each other" in x for x in check_split(r.original, r.solids, r.parts).warnings)
+    a, b = trimesh.creation.box((10, 10, 10)), trimesh.creation.box((10, 10, 10))
+    b.apply_translation((3, 4, 5))
+    v, f = np.concatenate([a.vertices, b.vertices]), np.concatenate([a.faces, b.faces + 8])
+    s = from_arrays(v, f)                                       # two boxes of one file that were never united
+    q = check_split(s, [s], [N(name="x", vertices=v, faces=f, paint=None, color=0)])
+    assert q.crossings == q.crossings_before > 0 and any("came with the file" in x for x in q.warnings)
+
+
 def test_open_mesh_is_refused():
     p = two_color_cube()
     p.faces = p.faces[1:]

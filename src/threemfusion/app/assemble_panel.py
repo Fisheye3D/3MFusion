@@ -11,6 +11,7 @@ from ..geometry import picture
 from ..geometry.insertion import name_direction
 from ..geometry.relief import PRESETS
 from . import assembly_ops as ao
+from .objects_dialog import ObjectsDialog
 from .widgets import Panel, button, choice, count, label, number, row
 
 # This page keeps its name in every version, because released apps open it.
@@ -24,7 +25,7 @@ def fit_text(part) -> str:
     p = part.metadata.get("placement")
     if not p:
         return ""
-    s = "Version" if p.get("version") and p["status"] == asm.UNPLACED else "Extra?" if p.get("extra") and p["status"] == asm.UNPLACED else STATUS.get(p["status"], "")
+    s = "Not used" if p.get("version") and p["status"] == asm.UNPLACED else "Extra?" if p.get("extra") and p["status"] == asm.UNPLACED else STATUS.get(p["status"], "")
     return s if p["status"] in (asm.KEPT, asm.UNPLACED, "manual") else "%s %.0f %%" % (s, 100 * p["confidence"])
 
 
@@ -78,7 +79,10 @@ class AssemblePanel(Panel):
         self.aim: list | None = None            # rows that wait for a click on the spot where they belong
         self.b_spot = button("Click where it goes...", self.start_aim, "Press this, click the part on the side that will touch, then click the spot on the model "
                              "where it belongs. The app fits it there and shows a preview. A part that is selected first only needs the second click.", checkable=True)
-        self.add(self.saved, self.every, self.b_auto,
+        self.objects: ObjectsDialog | None = None
+        self.b_objects = button("Choose objects...", lambda: self.auto(ask=True), "Lists everything in the file: parts, connectors, other versions, complete figures and "
+                                "optional pieces. You decide what is put together.")
+        self.add(self.saved, self.every, self.b_auto, self.b_objects,
                  label("This may take a while: from a few seconds for a few parts to about five minutes for a detailed model. The more parts a model has, the longer it takes, and a slower computer needs more time too.", "muted"),
                  row(button("Fit selected", lambda: self.fit("match"), "Finds the best place for the selected parts by their mating surfaces"),
                      button("Snap", lambda: self.fit("snap"), "Settles the selected parts onto the surface next to them")),
@@ -157,11 +161,45 @@ class AssemblePanel(Panel):
     def parts(self):
         return self.w.session.doc.parts
 
-    def auto(self):
+    def auto(self, ask=False):
+        """Look at what the file holds, then put it together. The list of objects is shown when something would be left out,
+        or when somebody asks for it."""
         rows, parts = self.w.selected_rows(), list(self.parts)
         rows = rows if len(rows) > 1 else list(range(len(parts)))
         if len(rows) < 2:
             return self.w.say("Import at least two parts first.", "warning")
+        if self.w.jobs.busy:
+            return
+
+        def sorted_out(s):
+            if not ask and not s.other.aside:
+                return self._assemble(rows, parts, s, None)
+            if self.objects is not None:
+                self.objects.close()
+            d = self.objects = ObjectsDialog(parts, s, parent=self)
+            d.shown.connect(lambda i: self._point_at(i, parts))
+            d.accepted.connect(lambda: self._assemble(rows, parts, s, d.use()))
+            d.finished.connect(lambda _: self._done_choosing(d))
+            d.setModal(False)                   # the model can be turned meanwhile, to see what is what
+            d.show()
+        self.w.jobs.run("Looking at the objects", lambda p, c: asm.sort_out(parts, rows, p, c), sorted_out)
+
+    def _point_at(self, i, parts):
+        """Select the object of the list in the model, as long as the model is still the same."""
+        if len(self.parts) == len(parts) and self.parts[i] is parts[i]:
+            self.w.part_tree.clearSelection()
+            self.w._select_rows([i])
+            self.w.redraw()
+
+    def _done_choosing(self, dialog):
+        if self.objects is dialog:
+            self.objects = None
+        dialog.deleteLater()
+
+    def _assemble(self, rows, parts, sorted_out, chosen):
+        if len(self.parts) != len(parts) or any(a is not b for a, b in zip(self.parts, parts)):
+            return self.w.say("The model was changed meanwhile. Press the button again.", "warning")
+        n = sum(chosen.values()) if chosen else len(rows) - len(sorted_out.other.aside)
         use, every = self.saved.isChecked(), self.every.isChecked()
         items, pal = list(self.w.picture.items), list(self.w.session.doc.palette)
 
@@ -172,8 +210,8 @@ class AssemblePanel(Panel):
         if self.w.jobs.busy:
             return
         self.w.say("Assembling %d parts may take a while, for detailed models about five minutes or more. You can leave it running in the background, "
-                   "or stop it with Cancel." % len(rows))
-        self.w.jobs.run("Assembling", lambda p, c: ao.assemble_with_pictures(parts, rows, use, every, 7200, pal, items, p, c), done,
+                   "or stop it with Cancel." % n)
+        self.w.jobs.run("Assembling", lambda p, c: ao.assemble_with_pictures(parts, rows, use, every, 7200, pal, items, p, c, sorted_out, chosen), done,
                         limit=7200)
 
     def tell_left_over(self, parts):
@@ -502,10 +540,10 @@ class AssemblePanel(Panel):
             if o["extra"]:
                 text += "%s marked 'Extra?', such as a dowel or a spare. " % ("1 part is" if o["extra"] == 1 else "%d parts are" % o["extra"])
             if o["version"]:
-                text += "%s marked 'Version': the file holds the same thing twice, and one of them was used. " % ("1 part is" if o["version"] == 1 else "%d parts are" % o["version"])
+                text += "%s marked 'Not used', because the file holds something twice, or it does not belong to the figure. " % ("1 part is" if o["version"] == 1 else "%d parts are" % o["version"])
             return self.hint.setText(text + "Point at one in the list to see why. Nothing was removed.")
         left = [text % o[k] for k, text in (("guess", "%d parts are a best guess"), ("unplaced", "%d have no place"),
-                                            ("extra", "%d may be extras"), ("version", "%d belong to another version"), ("separate", "%d more pieces stand beside the largest one")) if o[k]]
+                                            ("extra", "%d may be extras"), ("version", "%d were not used"), ("separate", "%d more pieces stand beside the largest one")) if o[k]]
         text = "<b>Not everything is settled:</b> " + ", ".join(left) + ". "
         if o["choice"] and fresh:
             text += "%d fit in several places, and the picture may show which one is right." % o["choice"]

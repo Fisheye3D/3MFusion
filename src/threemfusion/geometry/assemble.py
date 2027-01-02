@@ -243,6 +243,15 @@ def contacts(parts, motions: dict, pieces: _Pieces, cancelled=lambda: False, exa
     return out
 
 
+def _at(m, p) -> np.ndarray:
+    return m[:3, :3] @ p + m[:3, 3]
+
+
+def _turned(a, b) -> float:
+    """The angle between two motions, in degrees."""
+    return float(np.degrees(np.arccos(np.clip((np.trace(a[:3, :3].T @ b[:3, :3]) - 1) / 2, -1, 1))))
+
+
 def _clash(f: Fit, small: float) -> bool:
     """Two parts that pass through each other further than a tight fit would."""
     return f.overlap > max(0.05 * small, 1.0) and f.overlap > 0.15 * f.area
@@ -254,7 +263,7 @@ def confidence(f: Fit, rival: float, moving_area: float, known_turn: bool, few: 
         return 0.0, "no surface of it lies against another part"
     seam = max(f.seam, f.flow)
     # A plug with play around it: held from all sides, along an edge, over a real area, and its contact does not grow any
-    # further. Of 37 wrong places that fade in eight models none had that; the arm of a Taz has.
+    # further. Of 37 wrong places that fade in eight models none had that; the arm of one figure has.
     loose = float(np.clip((0.16 - f.grows) / 0.04, 0, 1) * np.clip((seam - 0.4) / 0.15, 0, 1) * np.clip((f.spread - 0.2) / 0.1, 0, 1)
                   * np.clip((f.area - 200) / 200, 0, 1) * np.clip((0.02 - f.overlap / f.area) / 0.01, 0, 1)) if f.lock > 0.95 else 0.0
     fade = f.fade * (1 - loose)
@@ -697,8 +706,11 @@ def _use_layout(parts, layout, whole, g, pieces, mark, result, cancelled, loose)
 
 
 def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True, budget: float = 900.0,
-             progress=lambda f, m="": None, cancelled=lambda: False) -> Assembly:
-    """Work out a motion for every part in `rows` (default: all)."""
+             progress=lambda f, m="": None, cancelled=lambda: False, sorted_out: "Sorted | None" = None, use: dict | None = None) -> Assembly:
+    """Work out a motion for every part in `rows` (default: all).
+
+    `sorted_out`: what sort_out() found for the same parts, so that it is not done twice.
+    `use`: {row: True or False} when a person has decided which objects belong together. Then nothing else is left out."""
     t0 = time.time()
     tell, top = progress, [0.0]
 
@@ -725,20 +737,27 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
     def check():
         if cancelled():
             raise Cancelled()
-    halves = _cut_halves(parts, rows, pieces, cancelled)
-    sure = {(i, j) for _, i, j, _, _ in halves}
-    other = versions.find(parts, rows, lambda i, j: _lay_on(pieces[i], pieces[j]), check, [(i, j, m) for _, i, j, m, _ in halves] +
-                          [(i, j, m) for i, j, m, _ in _connector_pairs(parts) if i in chosen and j in chosen and (i, j) not in sure])
+    if sorted_out is None or sorted_out.rows != rows:
+        sorted_out = sort_out(parts, rows, cancelled=cancelled, pieces=pieces)
+    pieces, halves = sorted_out.pieces, sorted_out.halves
+    other = versions.Versions()
+    other.layouts = sorted_out.other.layouts
+    for i in rows:
+        if use is None and i in sorted_out.other.aside:
+            other.put(i, sorted_out.other.kind[i], sorted_out.other.aside[i])
+        elif use is not None and not use.get(i, True):
+            other.put(i, sorted_out.other.kind.get(i, versions.UNWANTED), sorted_out.other.aside.get(i, "you left it out"))
     if other.aside:
         rows = [i for i in rows if i not in other.aside]
         chosen = set(rows)
         for why in dict.fromkeys(other.aside.values()):
             k = sum(w == why for w in other.aside.values())
-            notes.append("%d %s set aside as another version: %s. To use them instead, select them and put only the selected parts together." % (
-                k, "part was" if k == 1 else "parts were", why))
+            kind = next(other.kind[i] for i, w in other.aside.items() if w == why)
+            notes.append("%d %s set aside (%s): %s. 'Choose objects...' changes that." % (k, "part was" if k == 1 else "parts were", kind.lower(), why))
 
     # 1. Positions the file keeps ------------------------------------------
     loose: list = []                            # saved places of parts that touch nothing there
+    refused: list = []                          # saved places that cut too far into a neighbour, with everything around them
     for layout in other.layouts:                # the same parts, already put together
         layout = {i: m for i, m in layout.items() if i in chosen and result[i].basis == UNPLACED}
         _use_layout(parts, layout, True, g, pieces, mark, result, cancelled, loose)
@@ -757,6 +776,8 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
                 if len(again) >= len(left):
                     break
                 left = again
+            if left:
+                refused.append((layout, left))
             for i in left:
                 notes.append("The saved position of '%s' does not fit the other parts, so it was not used." % parts[i].name)
         for layout in _whole_view(parts):
@@ -1191,6 +1212,16 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
 
         deep = False                            # whether parts of joined groups are searched on each other one by one, which is slow
         paired: dict = {}                       # (core, k) -> the size at which that was done
+        bars: dict = {}
+
+        def bar(k) -> bool:
+            """Whether a group is one plain pin and nothing else."""
+            i = first(k)
+            if len(shapes[k].pieces) > 1:
+                return False
+            if i not in bars:
+                bars[i] = _is_pin(pieces[i])
+            return bars[i]
 
         def attempt(core, k, free):
             """The best places of group k on the core, worked out again only when one of them has grown."""
@@ -1203,7 +1234,7 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
                 return old[1]
             if cancelled():
                 raise Cancelled()
-            if same_figure(at, own):
+            if same_figure(at, own) or bar(core) and bar(k):       # two pins lie flat end to end, and that says nothing
                 seen[core, k, free], stamps[core, k, free], searched[core, k] = (size, []), news, size
                 return []
             for q in alive:                     # an equal part was tried here already: its places are the same
@@ -1711,6 +1742,219 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
                     return True
             return False
 
+        def other_hole() -> bool:
+            """Two equal plugs can sit in the two halves of one joint, each of them well. Then that joint does not close, and the
+            next one has no plug. Before anything is guessed, one plug after the other tries another hole that fits it as well.
+            When that lets nothing fit, it goes back."""
+            nonlocal moved_plug
+
+            def put(i, m):
+                core = g.of[i]
+                g.at[i] = m
+                shapes[core] = pieces.group(g.members(core))
+                for key in [x for x in seen if core in x[:2]]:
+                    del seen[key]
+                ev.cache.clear()
+            if moved_plug:
+                i, m, groups = moved_plug
+                moved_plug = None
+                if len(alive) >= groups and g.of[i] in alive and len(g.members(g.of[i])) > 1:
+                    put(i, m)
+                    journal.append("Put back: '%s', because the other hole did not help" % parts[i].name)
+            plugs = [i for i in rows if result[i].basis == MATCHED and i not in swapped and g.of[i] in alive and g.of[i] not in backup and i != g.of[i]
+                     and len(g.members(g.of[i])) > 1 and _is_pin(pieces[i])]
+            for i in plugs:
+                core = g.of[i]
+                if not any(j != i and g.of[j] != core and _equal(pieces[i], pieces[j]) for j in plugs):
+                    continue
+                swapped.add(i)
+                at = g.members(core)
+                rest = {j: m for j, m in at.items() if j != i}
+                base_, own = pieces.group(rest), {i: at[i]}
+                now = measure(base_, pieces.group(own), np.eye(4))
+                for f, *_ in ev.places(base_, rest, pieces.group(own), own):
+                    if f.lock < 0.75 or f.score < 0.9 * now.score or not has_room(rest, {i: f.matrix @ at[i]}):
+                        continue
+                    if pieces.over(i, f.matrix @ at[i], i, at[i], 0.1 * pieces[i].volume):
+                        continue                # the same hole, turned
+                    moved_plug = i, at[i], len(alive)
+                    put(i, _clean(f.matrix @ at[i]))
+                    journal.append("Tried in another hole: '%s', which fits both equally well" % parts[i].name)
+                    return True
+            return False
+        moved_plug, swapped = None, set()
+
+        def share_a_plug() -> str:
+            """A loose plug belongs half into one part and half into the next. When both halves of a joint have got an equal plug
+            of their own, they never close. Each plug tells where its hole is, so the joint is known: the free half of one plug
+            goes where the other one sits. That one is taken out and looks for another hole. Returns how sure the new joint is, or nothing."""
+            stuck, sticks_out = [], {}
+            for i in rows:
+                k = g.of[i]
+                at = g.members(k)
+                if result[i].basis != MATCHED or k not in alive or k in backup or len(at) < 2 or pieces[i].volume > 0.2 * max(pieces[j].volume for j in at if j != i):
+                    continue
+                if not any(j != i and g.of[j] != k and _equal(pieces[i], pieces[j]) for j in rows):
+                    continue
+                f = measure(pieces.group({j: m for j, m in at.items() if j != i}), pieces.single(i), at[i])
+                if 0.35 * pieces[i].area < f.area < 0.8 * pieces[i].area and f.lock > 0.7:
+                    stuck.append(i)
+                    both = pieces.group({**{j: m for j, m in at.items() if j != i}, i: at[i]})      # what is left of its surface is free
+                    sticks_out[i] = both.p[both.owner == len(at) - 1].mean(0) - _at(at[i], pieces[i].p.mean(0))
+            found = []
+            for i in stuck:
+                for j in stuck:
+                    a, b = g.of[i], g.of[j]         # the plug i is taken out of a, and the one of b goes into its hole
+                    key = i, j, len(g.members(a)), len(g.members(b))
+                    if a == b or key in shared or shapes[a].area < shapes[b].area or not _equal(pieces[i], pieces[j]):
+                        continue
+                    shared.add(key)
+                    if cancelled():
+                        raise Cancelled()
+                    at, own = {q: m for q, m in g.members(a).items() if q != i}, g.members(b)
+                    host, here, there = pieces.group(at), _box_frame(pieces[i]), _box_frame(pieces[j])
+                    best = []
+                    out, back = (sticks_out[q] / max(float(np.linalg.norm(sticks_out[q])), 1e-9) for q in (i, j))
+                    for turned in _BOX_TURNS:
+                        m = g.at[i] @ here @ turned @ np.linalg.inv(there) @ np.linalg.inv(g.at[j])
+                        if (m[:3, :3] @ back) @ out > -0.9:     # its free half has to point into the hole
+                            continue
+                        # A hole may be deeper than half a plug, so the other half comes in from outside until the faces meet.
+                        long = np.ptp(pieces[i].p @ here[:3, :3], axis=0).max()
+                        slid = []
+                        for t in np.arange(0, long, 0.5):
+                            n = m.copy()
+                            n[:3, 3] += t * out
+                            slid.append(measure(host, shapes[b], n))
+                        f = max(slid, key=lambda f: f.score)
+                        f = measure(host, shapes[b], refine(host, shapes[b], f.matrix, 0.5))
+                        if f.area < 0.3 * pieces[j].area or _clash(f, pieces[j].volume):
+                            continue
+                        if not any(_same_pose(f.matrix, x.matrix, shapes[b]) for x in best) and has_room(at, {q: f.matrix @ m for q, m in own.items()}):
+                            best.append(f)
+                    best.sort(key=lambda f: -f.score)
+                    if best:
+                        c, why = confidence(best[0], 0.0, shapes[b].area, False)
+                        if len(best) > 1 and best[1].score > 0.8 * best[0].score:       # the spot is known, which way round is not
+                            c, why = min(c, 0.5), "the plug also goes in turned round"
+                        found.append((c, best[0].score, i, a, b, best, why))
+            # Two hands and two cuffs: a cuff that takes either hand as well does not tell which one is right. Then they stay apart.
+            for c, score, i, a, b, best, why in sorted(found, key=lambda x: -x[1]):
+                rival = max((x[1] for x in found if x[5] is not best and {x[3], x[4]} & {a, b}), default=0.0)
+                sure = c >= SURE
+                if c < LIKELY or rival > 0.8 * score:
+                    continue
+                best[0].notes = [*best[0].notes, "the free half of a plug goes into the hole of another equal one"]
+                send_away([i], a, b)
+                ways = [(best[0], c if sure else min(c, 0.6), why), *((f, 0.9 * min(c, 0.6), why) for f in best[1:3])]
+                accept(a, b, ways, MATCHED if sure else UNCERTAIN)
+                return MATCHED if sure else UNCERTAIN
+            return ""
+        shared: set = set()
+
+        def near_view() -> bool:
+            """Many files show the figure in the slicer's assembly view, but only roughly: the parts stand a few millimetres
+            off, or a little apart as in a drawing. When the parts that found their place by their shape lie about where that
+            view has them, the view tells about where the others belong. They are searched there only, and are judged by
+            their surfaces like any other place."""
+            core = max(alive, key=lambda k: shapes[k].area)
+            if core in backup:
+                return False
+            at = g.members(core)
+            for layout in rough:
+                proof = [i for i in at if i in layout and result[i].basis == MATCHED]
+                if len(proof) < 4:
+                    continue
+                way = {i: at[i] @ np.linalg.inv(layout[i]) for i in at if i in layout}      # all the same if the view were exact
+                middle = {i: _at(layout[i], pieces.bounds(i).mean(0)) for i in way}
+                off = lambda m: {i: float(np.linalg.norm(_at(m, middle[i]) - _at(way[i], middle[i]))) for i in way}
+                lead = min(proof, key=lambda i: np.median(list(off(way[i]).values())))
+                lead, far = way[lead], off(way[lead])
+                size = 2 * shapes[core].radius
+                agree = [i for i in proof if far[i] < 0.1 * size and _turned(way[i], lead) < 12]
+                if len(agree) < max(4, 0.8 * len(proof)):
+                    continue
+                reach = float(np.clip(1.5 * max(far[i] for i in agree), 4, 0.12 * size))
+                best = None
+                for k in alive:
+                    own = g.members(k)
+                    shown = [i for i in own if i in layout]
+                    key = k, len(own), len(at)
+                    if k == core or not shown or k in backup or key in asked:
+                        continue
+                    asked.add(key)
+                    i = max(shown, key=lambda i: pieces[i].area)
+                    start = lead @ layout[i] @ np.linalg.inv(own[i])
+                    # Groups whose own parts are elsewhere than the view has them are no single thing to look for.
+                    if any(np.linalg.norm(_at(lead @ layout[j], pieces.bounds(j).mean(0)) - _at(start @ own[j], pieces.bounds(j).mean(0))) > reach for j in shown):
+                        continue
+                    steps = np.linspace(-reach, reach, 2 * int(np.clip(np.ceil(reach / 2.5), 2, 4)) + 1)
+                    poses = np.repeat(start[None], len(steps) ** 3, 0)
+                    poses[:, :3, 3] += np.stack(np.meshgrid(steps, steps, steps), -1).reshape(-1, 3)
+                    scores, poses = settle(shapes[core], shapes[k], poses, 3.0, 30, 1500, 3000)
+                    found = []
+                    for n in np.argsort(-scores)[:40]:
+                        if cancelled():
+                            raise Cancelled()
+                        m = poses[n]
+                        if len(found) > 5 or any(_same_pose(m, f.matrix, shapes[k]) for f in found):
+                            continue
+                        f = measure(shapes[core], shapes[k], refine(shapes[core], shapes[k], m, 1.0))
+                        c = shapes[k].centre
+                        if np.linalg.norm(_at(f.matrix, c) - _at(start, c)) < 1.75 * reach and _turned(f.matrix, start) < 20 and f.area > 0 and not any(
+                                _same_pose(f.matrix, x.matrix, shapes[k]) for x in found):
+                            found.append(f)
+                    found = sorted((f for f in found if has_room(at, {j: f.matrix @ m for j, m in own.items()})), key=lambda f: -f.score)
+                    if not found:
+                        continue
+                    f = found[0]
+                    f.notes = ["the slicer's assembly view shows it close by"]
+                    rival = found[1].score if len(found) > 1 else 0.0
+                    c, why = confidence(f, rival, shapes[k].area, False)
+                    if c >= SURE:               # seen from the other side it may cut in further. Then it is no more than a guess
+                        deep, doubt = confidence(replace(f, overlap=max(f.overlap, swallowed(shapes[core], shapes[k], f.matrix))), rival, shapes[k].area, False)
+                        if deep < SURE:
+                            c, why = 0.6, doubt
+                    if c >= LIKELY and (best is None or c > best[2]):
+                        best = k, f, c, why
+                if best:
+                    k, f, c, why = best
+                    asked.difference_update([x for x in asked if x[0] != k])
+                    accept(core, k, [(f, c, why)], MATCHED if c >= SURE else UNCERTAIN)
+                    return True
+            return False
+        def as_saved() -> bool:
+            """A part that found no place by its shape, in a file whose other parts are all where it has them. If its saved
+            place cuts only a little further into a neighbour than a tight fit does, that is still the best place known."""
+            for layout, left in refused:
+                for i in left:
+                    k = g.of[i]
+                    if result[i].basis != UNPLACED or len(g.members(k)) > 1 or k not in alive:
+                        continue
+                    others = [j for j in layout if j not in left]
+                    core = max({g.of[j] for j in others}, key=lambda q: shapes[q].area)
+                    there = [j for j in others if g.of[j] == core]
+                    if core not in alive or len(there) < max(4, 0.8 * len(others)):
+                        continue
+                    way = g.at[there[0]] @ np.linalg.inv(layout[there[0]])
+                    if sum(_shift(way @ layout[j], g.at[j], pieces.shape(j)) < 1.0 for j in there) < 0.9 * len(there):
+                        continue
+                    f = measure(shapes[core], shapes[k], way @ layout[i] @ np.linalg.inv(g.at[i]))
+                    if f.area < 0.02 * pieces[i].area or f.overlap > 0.12 * pieces[i].volume:
+                        continue
+                    f.notes = ["the file has it here"]
+                    accept(core, k, [(f, 0.6, "it cuts into its neighbour a little further than a tight fit does")], UNCERTAIN)
+                    notes[:] = [x for x in notes if x != "The saved position of '%s' does not fit the other parts, so it was not used." % parts[i].name]
+                    return True
+            return False
+
+        asked: set = set()
+        views: dict = {}
+        for i in rows:
+            if "assembled" in parts[i].metadata:
+                views.setdefault(parts[i].source, {})[i] = _m(parts[i].metadata["assembled"]) @ np.linalg.inv(parts[i].transform)
+        rough = [{i: _clean(m) for i, m in d.items() if rigid(m)} for d in views.values()] if search_free else []
+
         def back_to_saved() -> bool:
             """Parts that found no sure place go where the file has them, unless a sure match proved that
             the file only lays its parts out for printing."""
@@ -1840,7 +2084,7 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
                 waiting.append(j)
                 alive.remove(g.of[j])
         # Loose pins that the file names as such fit many holes and say nothing about the figure. Two dozen of them in a
-        # file of Chopper were tried in every hole of every part, over and over. They look for their holes at the end.
+        # file of 75 parts were tried in every hole of every part, over and over. They look for their holes at the end.
         # A connector that holds a body together is far larger and takes part like any other piece.
         whole = sum(pieces[i].volume for i in rows)
         pins = [i for i in rows if (parts[i].metadata.get("dowel") or _JOINER.search(parts[i].name)) and pieces[i].volume < 0.001 * whole
@@ -1908,6 +2152,15 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
                 continue
             if clear_out():
                 continue
+            if search_free and not guessed and other_hole():
+                continue
+            if search_free and (joined := share_a_plug()):
+                guessed |= joined == UNCERTAIN
+                continue
+            if rough and near_view():
+                continue
+            if refused and as_saved():
+                continue
             best = max(guesses(), key=lambda x: seen[x][1][0][1], default=None)
             if best is None or seen[best][1][0][1] < LIKELY:
                 break
@@ -1938,6 +2191,9 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
                     c, why = guess.get(k, (0.0, ""))
                     twice = len(g.members(k)) == 1 and c < LIKELY and any(
                         g.of[j] == main and parts[i].color == parts[j].color and _copy(pieces[i], pieces[j]) for j in rows if j != i)
+                    if i in pins and not twice:
+                        mark(i, UNPLACED, 0.0, NAMED_PIN)
+                        continue
                     if i in spare or i in backup or twice:
                         mark(i, UNPLACED, 0.0, SPARE)
                         continue
@@ -2008,12 +2264,60 @@ def assemble(parts, rows=None, use_saved: bool = True, search_free: bool = True,
     return out
 
 
+@dataclass
+class Sorted:
+    """What the objects of a file are, found out before anything is put together."""
+    rows: list
+    pieces: object
+    halves: list
+    other: versions.Versions
+    kind: dict                  # row -> what it is, see versions.PART and the words beside it
+    why: dict                   # row -> how that is known
+
+
+def sort_out(parts, rows=None, progress=lambda f, m="": None, cancelled=lambda: False, pieces=None) -> Sorted:
+    """Look at every object of a file before the search: parts, loose connectors, other versions, complete figures, optional
+    pieces and leftovers. Names, plates and cut records give the hints, and equal shapes prove what can be proven."""
+    def check():
+        if cancelled():
+            raise Cancelled()
+    rows = list(range(len(parts))) if rows is None else sorted(rows)
+    chosen, pieces = set(rows), pieces or _Pieces(parts)
+    progress(0.1, "Reading the names and plates")
+    halves = _cut_halves(parts, rows, pieces, cancelled)
+    sure = {(i, j) for _, i, j, _, _ in halves}
+    joiner = {i: "the slicer's cut tool made it" if parts[i].metadata.get("dowel") else "its name says so" if _JOINER.search(parts[i].name) else
+              "it is a plain short bar" if _is_pin(pieces[i]) else "" for i in rows}
+    progress(0.5, "Comparing the objects with each other")
+    other = versions.find(parts, rows, lambda i, j: _lay_on(pieces[i], pieces[j]), check, [(i, j, m) for _, i, j, m, _ in halves] +
+                          [(i, j, m) for i, j, m, _ in _connector_pairs(parts) if i in chosen and j in chosen and (i, j) not in sure])
+    kind = {i: other.kind.get(i) or (versions.CONNECTOR if joiner[i] else versions.PART) for i in rows}
+    beside = {i for i in rows if "plate" not in parts[i].metadata and any("plate" in parts[j].metadata for j in rows if parts[j].source == parts[i].source)}
+    return Sorted(rows, pieces, halves, other, kind, {i: other.aside.get(i) or ", and ".join(filter(None, (joiner[i], "it lies on no plate" if i in beside else ""))) for i in rows})
+
+
 def _stand_alone(parts, rows, result, pieces, fits, mark):
     """Nothing is sure about a part that touches no other one. Where the file has it only counts when a part that is sure
     itself holds it there: a guess that happens to lie against it proves nothing. What stands on the same floor as the parts
     beside it was laid out for printing."""
     def floor(i):
         return float((parts[i].vertices[:, 2]).min())
+    # A few parts that hold each other, and were put there together only because the file has them there, are no surer than one.
+    for group in {r.group for r in result}:
+        own = [i for i in rows if result[i].group == group]
+        bases = [i for i in own if result[i].basis == KEPT]
+        if not bases:
+            continue
+        net = {i: i for i in own}
+        for (a, b), f in fits.items():
+            if f.area > 2 and a in net and b in net and net[a] != net[b]:
+                old = net[b]
+                net = {i: net[a] if k == old else k for i, k in net.items()}
+        area = {k: sum(pieces[i].area for i in own if net[i] == k) for k in set(net.values())}
+        largest = max(area, key=area.get)
+        for i in own:
+            if net[i] != largest and len(area) > 1 and any(net[j] == net[i] for j in bases):
+                mark(i, UNCERTAIN, 0.6, "it touches only parts that have no sure place themselves", result[i].others)
     open_ = [i for i in rows if result[i].reason == ALONE]
     firm = {i for i in rows if result[i].basis in (SAVED, CONNECTOR, MATCHED, KEPT) and i not in open_}
     grown = True
@@ -2077,6 +2381,31 @@ def possible_extras(parts, rows, result: list, pieces) -> dict:
     return out
 
 
+def _box_frame(a: Piece) -> np.ndarray:
+    """The middle of a part and its three main directions."""
+    _, x = np.linalg.eigh(np.cov(a.p.T))
+    x[:, 0] *= np.sign(np.linalg.det(x))
+    m = np.eye(4)
+    q = a.p @ x
+    m[:3, :3], m[:3, 3] = x, x @ (q.min(0) + q.max(0)) / 2
+    return m
+
+
+def _box_turns() -> list:
+    """The 24 ways to put a box into a box."""
+    out = []
+    for p in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (2, 1, 0), (1, 0, 2)):
+        for signs in np.ndindex(2, 2, 2):
+            m = np.eye(4)
+            m[:3, :3] = np.eye(3)[list(p)] * (1 - 2 * np.array(signs))[:, None]
+            if np.linalg.det(m[:3, :3]) > 0:
+                out.append(m)
+    return out
+
+
+_BOX_TURNS = _box_turns()
+
+
 def _is_pin(a: Piece) -> bool:
     """Whether a part is a plain short bar: nowhere hollow, and with straight sides that all run along it. A nose or an eye
     is about as long and as round, but it has no straight side."""
@@ -2112,7 +2441,7 @@ def _exchange(rows, motions: dict, g, pieces, result: list, cancelled) -> list:
     """Pairs of small parts that are much like each other, of which one fits the other's place clearly better than its own,
     or which fit about as well when they change places.
     A left and a right eye differ by little, and once both sockets are filled neither part sees the other one any more, so
-    each looks certain. On so little surface the difference is no proof for the other way round either: one of Gengar's
+    each looks certain. On so little surface the difference is no proof for the other way round either: one figure's
     pupils fits the wrong eye better. So nothing is moved, and both are only called a guess."""
     found = [i for i in rows if result[i].basis in (MATCHED, UNCERTAIN)]
     axes = {}

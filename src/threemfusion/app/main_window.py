@@ -323,12 +323,6 @@ class MainWindow(QMainWindow):
         self.b_brush = button("Paint brush", self._toggle_brush, "Drag on the model to repaint the surface in the selected color.", checkable=True)
         self.brush_size = number(1.5, 0.1, 50, 0.25, tip="Brush radius")
         p.add(row(self.b_brush, self.brush_size))
-        self.b_stray = button("Find stray spots with AI", self.run_stray, "For models whose paint was made from a picture. A small AI on this computer looks for specks that "
-                              "nobody painted,\nand tells them from real details such as the light spot in an eye. You see its proposal first, and nothing "
-                              "changes until you keep it.\nSelect colors on the left to look at those only.")
-        self.stray_level = choice([("Careful", "careful"), ("Normal", "normal")], "Careful: only what is almost surely stray.\nNormal: finds more, and now and then takes a real detail along.")
-        self.stray_row = row(self.b_stray, self.stray_level)
-        p.add(self.stray_row)
         p.section("Pick an area by its shape")
         self.b_fill = button("Smart fill", self._toggle_fill, "Click on the model. The selection spreads over the surface until it meets a crease "
                              "sharper than the angle.\nCtrl and click adds another area, or takes one away again.", checkable=True)
@@ -794,11 +788,6 @@ class MainWindow(QMainWindow):
         self.s_depth.setEnabled(s is not Strategy.THROUGH)
         self.s_dir.setEnabled(s is Strategy.DIRECTED)
 
-    def run_stray(self):
-        parts, rows, pal = self.session.doc.parts, self.rows(), list(self.session.doc.palette)
-        level, colors = self.stray_level.currentData(), self.selected_colors() or None
-        self.jobs.run("Looking for stray spots", lambda p, c: ops.stray_spots(parts, rows, pal, level, colors, p, c), self.start_preview)
-
     def _split_settings(self) -> SplitSettings:
         direction = self.s_dir.currentData()
         return SplitSettings(Strategy(self.s_method.currentData()), self.s_depth.value(),
@@ -940,10 +929,10 @@ class MainWindow(QMainWindow):
             self.say(n)
         text, ok = describe(outcome)
         if outcome.issues:
-            ok = False
+            ok = ok and all(i.kind == "lost specks" for i in outcome.issues)     # those are told, but nothing is wrong with the parts
             self.set_issues(outcome.issues)
             for i in outcome.issues[:40]:
-                self.say(i.line(), "warning")
+                self.say(i.line(), "info" if i.kind == "lost specks" else "warning")
         self.result.setText(text)
         for name, r in outcome.reports:
             for x in r.problems:
@@ -1380,6 +1369,8 @@ class MainWindow(QMainWindow):
             return e.ignore()
         if not self._confirm_discard():
             return e.ignore()
+        if self.asm.objects is not None:
+            self.asm.objects.close()
         self.autosave_path.unlink(missing_ok=True)
         self.autosave.stop()
         self.view.shutdown()

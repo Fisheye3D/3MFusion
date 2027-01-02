@@ -18,13 +18,23 @@ CHOICE = re.compile(r"(?<![a-z])(option(al)?|alternat(iv)?e|alternativ[ao]?|bonu
 SINGLE = re.compile(r"(?<![a-z])(no|non|not|without|sin|sem|senza|ohne|sans)[\s_-]*(ams|mmu)(?![a-z])", re.I)
 VARIANT = re.compile(r"(?<![a-z])(ams|mmu|multi[\s_-]?colou?r|single[\s_-]?colou?r|one[\s_-]?colou?r|painted|version|variant|one[\s_-]?piece|"
                      r"complete|full|assembled|preview|no|non|not|without|sin|sem|senza|ohne|sans)(?![a-z])", re.I)
+WHOLE = re.compile(r"(?<![a-z])(complete|completo|completa|assembled|whole|one[\s_-]?piece|all[\s_-]?in[\s_-]?one|finished)(?![a-z])", re.I)
 EXTENT = re.compile(r"(?<![a-z])(with|mit|con|com|avec)(?![a-z])", re.I)      # "eyes with surround", "eyes without surround"
+
+
+# What an object of a file can be. The words are the ones people read.
+PART, CONNECTOR, VERSION, FIGURE, OPTION, NOTE, LEFTOVER, UNWANTED = (
+    "Part", "Connector", "Another version", "Complete figure", "Optional", "Printed note", "Leftover", "Left out by you")
 
 
 class Versions:
     def __init__(self):
-        self.aside: dict[int, str] = {}         # row -> why it is another version of something
+        self.aside: dict[int, str] = {}         # row -> why it is not used, for example because it is another version of something
+        self.kind: dict[int, str] = {}          # row -> what it is then, in one word
         self.layouts: list[dict] = []           # {row: motion}: places read from an object that holds the parts put together
+
+    def put(self, row: int, kind: str, why: str) -> None:
+        self.aside[row], self.kind[row] = why, kind
 
 
 def _plate(p) -> str:
@@ -123,7 +133,9 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
             items.setdefault((parts[i].source, parts[i].metadata["item"]), []).append(i)
     many = {k: r for k, r in items.items() if len(r) > 1}
     option = [k for k, r in items.items() if CHOICE.search(_plate(parts[r[0]])) or CHOICE.search(parts[r[0]].group or parts[r[0]].name or "")]
-    if len(items) < 3 and not many and not option:
+    color = lambda i: 1 if parts[i].paint is None else len(np.unique(parts[i].paint.labels))
+    twice = len(items) == 2 and len({color(r[0]) > 1 for r in items.values()}) == 2
+    if len(items) < 3 and not many and not option and not twice:
         return out
     size = {i: _sizes(parts[i]) for i in rows}
     volume = lambda some: sum(size[i][0] for i in some)
@@ -169,7 +181,7 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
         if not any(_says(parts[i]) for i in whole) and volume(whole) < 0.5 * volume(rest):
             continue
         for i in whole:
-            out.aside[i] = "'%s' holds the same parts already put together, so it is another version of them" % (parts[i].group or parts[i].name)
+            out.put(i, VERSION, "'%s' holds the same parts already put together, so it is another version of them" % (parts[i].group or parts[i].name))
         out.layouts.append(layout)
 
     # 2. The same part names on two plates whose names only differ in the version.
@@ -192,7 +204,7 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
         for k in group:
             if _plate(parts[items[k][0]]) != _plate(parts[items[keep][0]]) and (np.abs(np.log(main(k) / np.maximum(main(keep), 1e-9))) < 0.2).all():
                 for i in items[k]:
-                    out.aside[i] = "plate '%s' holds another version of the parts on plate '%s'" % (_plate(parts[i]), _plate(parts[items[keep][0]]))
+                    out.put(i, VERSION, "plate '%s' holds another version of the parts on plate '%s'" % (_plate(parts[i]), _plate(parts[items[keep][0]])))
 
     # 3. A part that is there whole, and also cut in two to fit the printer.
     for i, j, m in joined:
@@ -208,9 +220,10 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
             a = _form([_moments(parts[i].vertices - mid, parts[i].faces), _moments(moved - mid, parts[j].faces)])
             b = _form([_moments(parts[k].vertices - parts[k].vertices.mean(0), parts[k].faces)])
             if (np.abs(a / b - 1) < 0.06).all() and _in_one([(parts[i].vertices, parts[i].faces), (moved, parts[j].faces)], (parts[k].vertices, parts[k].faces)):
-                out.aside[k] = "it is '%s' and '%s' in one piece" % (parts[i].name, parts[j].name)
+                out.put(k, VERSION, "it is '%s' and '%s' in one piece" % (parts[i].name, parts[j].name))
 
-    # 4. The figure the others were taken from: they are called after it, and it is the largest thing in the file.
+    # 4. The figure the others were taken from: they are called after it, it is the largest thing in the file, and it is about
+    # as much as all of them together. A body whose ears and paws are called after it is far more than those.
     for k, r in items.items():
         name = (parts[r[0]].group or parts[r[0]].name).strip()
         name = re.sub(r"\.(stl|obj|3mf|step|stp)$", "", name, flags=re.I)
@@ -218,9 +231,24 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
             continue
         others = [q for q, o in items.items() if q != k and re.fullmatch(re.escape(name) + r"(\.(stl|obj|3mf|step|stp))?[_\s-]\d+", (parts[o[0]].group or parts[o[0]].name).strip(), re.I)]
         children = [i for q in others for i in items[q] if i not in out.aside]
-        if len(others) > 1 and sum(size[i][1] for i in r) >= max(sum(size[i][1] for i in o) for o in items.values()) and volume(r) > 0.8 * volume(children):
+        if len(others) > 1 and sum(size[i][1] for i in r) >= max(sum(size[i][1] for i in o) for o in items.values()) and 0.8 < volume(r) / max(volume(children), 1e-9) < 1.5:
             for i in r:
-                out.aside[i] = "it looks like the complete figure: the largest object in the file, and others are called after it"
+                out.put(i, FIGURE, "it looks like the complete figure: the largest object in the file, and others are called after it")
+
+    # The same without such names: one object is as much as all the others together, to a thousandth, as it is when they were
+    # split from it. With a name that says so, a looser fit will do, because of gaps and hollow parts.
+    if not any(kind == FIGURE for kind in out.kind.values()):
+        rest = [i for i in rows if i not in out.aside]
+        for k, r in items.items():
+            others = volume([i for i in rest if where.get(i) != k])
+            named = WHOLE.search((parts[r[0]].group or parts[r[0]].name).replace("_", " "))
+            if set(r) & out.aside.keys() or len(rest) - len(r) < 3 or others <= 0:
+                continue
+            ratio = volume(r) / others
+            if abs(ratio - 1) < 0.001 or named and 0.85 < ratio < 1.2:
+                for i in r:
+                    out.put(i, FIGURE, "it looks like the complete figure: it has as much material as all the other parts together")
+                break
 
     # 5. What the file itself calls a choice.
     rest = [i for i in rows if i not in out.aside and where.get(i) not in option]
@@ -228,7 +256,7 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
     if len(rest) > 1 and volume(rest) > 0.3 * volume(rest + extra):
         for i in extra:
             plate = _plate(parts[i])
-            out.aside[i] = "the file calls its plate '%s'" % plate if CHOICE.search(plate) else "the file calls it '%s'" % (parts[i].group or parts[i].name)
+            out.put(i, OPTION, "the file calls its plate '%s'" % plate if CHOICE.search(plate) else "the file calls it '%s'" % (parts[i].group or parts[i].name))
 
     # 6. A note to the person who prints it, made with the slicer's text tool: flat letters in an object of their own.
     for k, r in items.items():
@@ -236,12 +264,33 @@ def find(parts, rows, lay_on, check=lambda: None, joined=()) -> Versions:
             side = np.sort(np.ptp(np.concatenate([parts[i].vertices for i in r]) , axis=0))
             if side[0] < 0.1 * side[2]:
                 for i in r:
-                    out.aside[i] = "it is flat text, which looks like a note and not like a part of the figure"
+                    out.put(i, NOTE, "it is flat text, which looks like a note and not like a part of the figure")
 
     # 7. The loose pins of a cut whose pieces are all another version.
     for i in rows:
         if parts[i].metadata.get("dowel") and i not in out.aside:
             mates = [j for j in rows if parts[j].metadata.get("cut") == parts[i].metadata.get("cut") and parts[j].source == parts[i].source and not parts[j].metadata.get("dowel")]
             if mates and all(j in out.aside for j in mates):
-                out.aside[i] = "it holds '%s' together, which is another version" % parts[mates[0]].name
+                out.put(i, VERSION, "it holds '%s' together, which is another version" % parts[mates[0]].name)
+
+    # 8. The same object painted in several colors and plain: one for a multi-color printer, one for every other.
+    for i in rows:
+        if i not in out.aside and color(i) > 1:
+            plain = next((j for j in rows if j not in out.aside and color(j) == 1 and same(i, j) is not None), None)
+            if plain is not None:
+                out.put(i, VERSION, "it is '%s' once more, painted in %d colors" % (parts[plain].name, color(i)))
+
+    # 9. What lies beside the plates is never printed. That alone is no proof: in one real file connectors lie there that
+    # fill holes of the figure exactly. But a second copy of something that is on a plate was left over.
+    for source in {parts[i].source for i in rows}:
+        mine = [i for i in rows if parts[i].source == source and i not in out.aside]
+        on = [i for i in mine if "plate" in parts[i].metadata]
+        if 2 * len(on) < len(mine) or len(on) < 2:
+            continue
+        for i in mine:
+            if "plate" in parts[i].metadata:
+                continue
+            twin = next((j for j in on if same(i, j) is not None), None)
+            if twin is not None:
+                out.put(i, LEFTOVER, "it lies on no plate, and '%s' on a plate is the same part" % parts[twin].name)
     return out

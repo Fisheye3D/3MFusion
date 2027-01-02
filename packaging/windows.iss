@@ -1,5 +1,5 @@
 ; Inno Setup 6 script. Build the app first (pyinstaller packaging/3mfusion.spec), then: ISCC packaging\windows.iss
-#define Version "0.6.0"
+#define Version "0.6.1"
 [Setup]
 AppId={{7B0B7B52-5B9F-4C0C-9B5D-3F1D8E6A2C11}
 AppName=3MFusion

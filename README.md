@@ -3,7 +3,7 @@
 **Split. Separate. Reassemble.**
 
 > [!WARNING]
-> **3MFusion is in BETA (version 0.6.0).** Expect bugs. Keep your original files, and look at every result in your slicer before you print it. Testers are very welcome: [report a problem](https://github.com/Fisheye3D/3MFusion/issues/new/choose).
+> **3MFusion is in BETA (version 0.6.1).** Expect bugs. Keep your original files, and look at every result in your slicer before you print it. Testers are very welcome: [report a problem](https://github.com/Fisheye3D/3MFusion/issues/new/choose).
 
 3MFusion turns a painted multicolor 3MF model into separate solid parts, one per color, that you can print one filament at a time and assemble. It also assembles models that come as separate parts, from anywhere: a multi-part 3MF, or a set of STL or OBJ files. They do not have to be split with 3MFusion. It is a free desktop app that works entirely on your computer: no account, no upload, no telemetry.
 
@@ -15,11 +15,11 @@ Get the file for your system from the [releases page](https://github.com/Fisheye
 
 | System | File | How far it is tested |
 | --- | --- | --- |
-| Windows 10 or 11, 64-bit | `3MFusion_Windows_Installer_V0.6.0-beta_x64.exe` | Used and tested on one Windows 11 PC |
-| Mac with Apple silicon (M1 or newer), macOS 14 or newer | `3MFusion_Mac_V0.6.0-beta_AppleSilicon.dmg` | Built by GitHub. **Never tried on a real Mac** |
-| Mac with Intel chip, macOS 14 or newer | Not yet for 0.6.0 | Two automatic assembly tests still fail on Intel Macs, so it is held back until that is fixed. Until then, [0.5.0](https://github.com/Fisheye3D/3MFusion/releases/tag/v0.5.0-beta) can be used there |
-| Linux, 64-bit Intel or AMD, Ubuntu 22.04 or later | `3MFusion_Linux_V0.6.0-beta_x86_64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
-| Linux, 64-bit ARM, Ubuntu 24.04 or later | `3MFusion_Linux_V0.6.0-beta_aarch64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
+| Windows 10 or 11, 64-bit | `3MFusion_Windows_Installer_V0.6.1-beta_x64.exe` | Used and tested on one Windows 11 PC |
+| Mac with Apple silicon (M1 or newer), macOS 14 or newer | `3MFusion_Mac_V0.6.1-beta_AppleSilicon.dmg` | Built by GitHub. **Never tried on a real Mac** |
+| Mac with Intel chip, macOS 14 or newer | `3MFusion_Mac_V0.6.1-beta_Intel.dmg` | Built by GitHub with older versions of three libraries. **Never tried on a real Mac** |
+| Linux, 64-bit Intel or AMD, Ubuntu 22.04 or later | `3MFusion_Linux_V0.6.1-beta_x86_64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
+| Linux, 64-bit ARM, Ubuntu 24.04 or later | `3MFusion_Linux_V0.6.1-beta_aarch64.AppImage` | Built by GitHub. **Never tried on a real Linux PC** |
 
 `SHA256SUMS.txt` holds the checksums of all files.
 
@@ -63,7 +63,7 @@ A 64-bit PC with Windows 10 or 11 and a graphics driver with OpenGL 3.2 or newer
 
 #### Install it
 
-1. Double-click **3MFusion_Windows_Installer_V0.6.0-beta_x64.exe**.
+1. Double-click **3MFusion_Windows_Installer_V0.6.1-beta_x64.exe**.
 2. The installer has no paid signature, so Windows may show "Windows protected your PC". If you got the file from someone you trust, press **More info**, then **Run anyway**.
 3. Choose whether to install it only for you, which needs no administrator rights, or for everyone on the PC.
 4. Accept the license, and choose the folder or leave the suggested one.
@@ -245,7 +245,7 @@ The paint in your file is law. The split follows every painted border exactly, a
 
 - If painted areas are narrower than the 0.4 mm line of a common nozzle, the app keeps them and tells you, because a slicer may leave them out when you print.
 - You decide with **Smallest detail**: at 0 everything is kept. With 0.4, areas that are nowhere as wide as 0.4 mm take the color around them. The messages list what was changed.
-- If an area cannot be split, the app names it and shows the place. It never drops one silently.
+- If an area cannot be split, the app names it and shows the place. It never drops one silently. Some models have razor-thin slivers with nothing behind them, smaller than 0.2 square millimeters. No solid can be made of those, so they take the color around them, and each one is listed with its place. Spots that lie buried in folds of the model, where nobody sees them, are only counted.
 
 #### Which method?
 
@@ -301,27 +301,10 @@ Smart fill is explained step by step in the next chapter.
 | Missing, overlapping, extra | Material that got lost, is there twice, or was added. Should be close to 0. |
 | Outside surface moved | How far the visible surface changed. Should be 0. |
 | Color borders are within | How exactly the cut follows the paint. |
-| Painted surface lies in no part | Only shown when paint got lost. The preview then counts as failed. |
+| Triangle pairs cross each other | Places where the surface runs through itself. Many downloaded models have thousands of them, and slicers usually cope. The app says how many the model had before the split, and how many are new. It does not delete them, because that could remove a part of the model. |
+| Painted surface lies in no part | Only shown when more paint got lost than tiny specks. The preview then counts as failed. |
 
 If a check fails, the preview says so. Look at the messages, then try a finer quality, smoother borders or another method.
-
-#### Color Split AI Assist
-
-Some painted models were not painted by hand: a program turned a picture into colors. Such paint often has stray specks that nobody wanted. This small AI looks for them. It is experimental, and off until you switch it on.
-
-1. Open the **Options** tab and tick **Color Split AI Assist (experimental)**. Nothing is downloaded, it comes with the program.
-2. In the **Color Splitter**, press **Find stray spots with AI**. Select colors first if it should look at those only.
-3. Look at the proposal. Every speck it would recolor is shown and counted. Press **Keep result** or **Discard**.
-4. Split as usual.
-
-| Setting | What it does |
-| --- | --- |
-| Careful | Takes only what is almost surely stray. In the test it found 87 % of the stray paint, and took 13 of 465 real details along. |
-| Normal | Finds more, and now and then takes a real detail along. |
-
-- **What it cannot do:** it does not know what the designer meant, it does not move borders, and it never changes paint without your OK.
-- It runs on this computer only. Your model is not sent anywhere.
-- Is your model painted by hand? Then you do not need it.
 
 ### 6. Smart fill: cut off one ball, nose or button
 
@@ -359,9 +342,9 @@ Many downloads hold the parts lying next to each other on the plate. This worksp
 #### Step by step
 
 1. Import the 3MF, or all STL files of the model at once. Many files hold more than one version, see What the app reads in the file.
-2. Choose **Assemble** at the top.
+2. Choose **Assemble** at the top. To see what the file holds before you start, press **Choose objects...**, explained below.
 3. Leave both boxes under **1. Put together** ticked.
-4. Select nothing, so that all parts are used, and press **Assemble automatically**. A few parts take seconds. A detailed model with 20 to 40 parts takes one to six minutes on a fast PC. One with 75 parts took 15 minutes. With more parts, or on a slower PC, it takes longer: the app looks for the right place, not for the quickest one. A graphics card is used when it helps, but is not needed. You can use other programs meanwhile.
+4. Select nothing, so that all parts are used, and press **Assemble automatically**. If the app finds objects that do not belong to the figure, it shows the list of objects first. A few parts take seconds. A detailed model with 20 to 40 parts takes one to six minutes on a fast PC. One with 75 parts took 15 minutes. With more parts, or on a slower PC, it takes longer: the app looks for the right place, not for the quickest one. A graphics card is used when it helps, but is not needed. You can use other programs meanwhile.
 5. Turn the preview and look at every part. Uncertain parts have an orange frame.
 6. Press **Keep result**.
 7. Work through the parts that are not certain, see the next pages.
@@ -383,11 +366,34 @@ A 3MF file says more than the shapes. The app reads all of it before it starts, 
 | --- | --- |
 | Stored positions | If the designer's program saved how the parts belong together, that place is tried first. It is used only when the surfaces really meet there. |
 | Cuts made in the slicer | When a part was cut in Bambu Studio or OrcaSlicer, the file notes which halves and which pins belong together. They go back exactly where the cut was. |
-| The whole figure | Some files hold the finished figure in one piece beside the loose parts. It stays out of the assembly, because you do not need it, and is marked **Version**. Its shape helps to place the loose parts. |
-| Two versions of a thing | A chair in one piece and the same chair in halves, or a base with and without letters: one is used, the other is marked **Version**. |
-| Names | A name such as connector, dowel or optional is a hint. The shape decides. |
+| The whole figure | Some files hold the finished figure in one piece beside the loose parts. It stays out of the assembly, because you do not need it, and is marked **Not used**. Its shape helps to place the loose parts. |
+| Two versions of a thing | A chair in one piece and the same chair in halves, or a base with and without letters: one is used, the other is marked **Not used**. The same goes for a painted object for a printer with AMS or MMU beside the same thing in single-color parts. |
+| A rough view of the figure | In many files the slicer's assembly view shows the parts a few millimeters apart, like a drawing. When the parts already placed agree with that view, the app looks for the others close to where it has them. |
+| Names and plates | A name such as connector, dowel, optional or no AMS is a hint. The shape decides. |
 
-Point at a part marked **Version** or **Extra?** in the list to read why. Nothing is deleted. To use the other version, hide the one that was used, select the parts you want and press **Assemble automatically** again.
+#### The list of objects: choose what belongs to your figure
+
+Before the search, the app sorts everything in the file. When something should be left out, it opens this list, so that you can decide. **Choose objects...** opens it at any time.
+
+<img src="docs/guide/objects.png" width="760" alt="A file with the loose parts and the complete figure. The complete figure is not ticked.">
+
+*A file with the loose parts and the complete figure. The complete figure is not ticked.*
+
+| What it is | Meaning | At first |
+| --- | --- | --- |
+| Part | Belongs to the figure, as far as the file tells. | Used |
+| Connector | A pin, a dowel or another loose connector. | Used, as soon as a hole for it is found |
+| Another version | The same thing once more, for example for a printer with AMS, or a second base. | Not used |
+| Complete figure | The whole figure in one object. | Not used |
+| Optional | The file calls it optional or an alternative. | See the tick |
+| Printed note | A note to the person who prints it, such as a sign with the filament colors. | Not used |
+| Leftover | A second copy that lies on no plate. | Not used |
+
+1. Click a line to see that object in the 3D picture. The last column says how the app knows what it is.
+2. Tick what you want to put together, and take the tick away from the rest. **As suggested** brings the app's own choice back. **All** and **None** tick everything or nothing.
+3. Press **Put the ticked ones together**.
+
+Nothing is deleted. What you leave out stays beside the model and is marked **Not used**. To build the other version, open the list again and swap the ticks. If a complete figure is all you need, you do not have to assemble anything: export it as it is.
 
 #### When parts are left over
 
@@ -416,7 +422,7 @@ After you keep the result, the **Fit** column in the list of parts shows how eac
 | Check! 60 % | A best guess. It has an orange frame. | If it is right, press Accept place. If not, press Next place or show the spot by clicking. |
 | No place | Nothing fitted well enough. | Place it by hand. It may also be a spare part that does not belong in the figure. |
 | Extra? | A possible extra without a place: a dowel, a second copy, or another version of a part. Rest the mouse on it to read why. | Look whether your figure needs it. Nothing is hidden or removed, and you can still place it by hand. |
-| Version | The file holds the same thing twice, for example in one piece and in halves. The other one was used. | Nothing. Use it instead of the other one if you like it better. |
+| Not used | Left out before the search: another version, the complete figure, a printed note, or something you unticked. Rest the mouse on it to read why. | Nothing. Choose objects... changes it. |
 | By hand | You accepted the place. | Nothing. |
 
 #### Fix a part that is wrong
@@ -457,14 +463,15 @@ After you keep the result, the **Fit** column in the list of parts shows how eac
 2. **Use positions saved in the file:** 3MF projects often remember how the parts belong together. Each saved place is checked against the shapes. Untick it if the file holds wrong positions.
 3. **Try every rotation when needed (slower):** Finds parts that lie turned on the plate. Untick it only if all parts already stand the right way round.
 4. **Assemble automatically:** Places all parts, or only the selected ones when you selected two or more.
-5. **Fit selected:** Searches the best place for the selected part on the visible parts. Hide parts it does not belong to.
-6. **Snap:** Settles a part that is already close onto the surface beside it.
-7. **Click where it goes...:** You show the spot, the app does the exact fit.
-8. **Fit connectors:** For models that were cut in a slicer with numbered connectors. Lines up the holes with the same number.
-9. **Next place:** Shows the next place where the selected part also fits.
-10. **Restore positions:** Puts the selected parts back where they were after the import.
-11. **Accept place:** Marks a part with Check! or No place as looked at by you.
-12. **Reference pictures...:** Shows or hides the picture panel. If there is no picture, it lets you choose one.
+5. **Choose objects...:** Lists everything the file holds and lets you tick what belongs to your figure, see The list of objects in this chapter.
+6. **Fit selected:** Searches the best place for the selected part on the visible parts. Hide parts it does not belong to.
+7. **Snap:** Settles a part that is already close onto the surface beside it.
+8. **Click where it goes...:** You show the spot, the app does the exact fit.
+9. **Fit connectors:** For models that were cut in a slicer with numbered connectors. Lines up the holes with the same number.
+10. **Next place:** Shows the next place where the selected part also fits.
+11. **Restore positions:** Puts the selected parts back where they were after the import.
+12. **Accept place:** Marks a part with Check! or No place as looked at by you.
+13. **Reference pictures...:** Shows or hides the picture panel. If there is no picture, it lets you choose one.
 
 Below these buttons, a note says which pictures the app has. If something is not settled, another button appears there, such as **Add a picture of the finished print...**, **Use the picture for all uncertain parts** or **Turn the model to the picture**. It does what it says.
 
@@ -721,16 +728,19 @@ The last tab at the top holds the settings. Every change works at once and is re
 
 1. **Processor threads:** How many threads of your processor the app may use. Fewer leave more power for other programs, but the work takes longer. The result stays the same.
 2. **Use the graphics card to assemble:** Part of the search runs on the graphics card. On three of four test models that saved 8 to 24 percent of the time, on the fourth it was a little slower. The certain places were the same with and without it. A guess can come out differently. Switch it off when the screen stutters while assembling, or when the graphics driver causes trouble. Without a suitable card the app uses the processor by itself.
-3. **Color Split AI Assist (experimental):** Adds the button that looks for stray specks in the paint. Off means that nothing of it is loaded. See the chapter about the Color Splitter.
-4. **Show a message when parts are left over:** The message after an automatic assembly that explains how to place the remaining parts.
-5. **Flash the taskbar when long work is done:** Only when the work took longer than 20 seconds and you are using another program.
-6. **Save a recovery copy:** How often unsaved work is stored, in case the computer stops. The copy stays on your computer. With Never, nothing can be recovered after a crash.
-7. **Reset all options:** Puts everything on this page back to how it was after the installation. Your projects are not touched.
+3. **Show a message when parts are left over:** The message after an automatic assembly that explains how to place the remaining parts.
+4. **Flash the taskbar when long work is done:** Only when the work took longer than 20 seconds and you are using another program.
+5. **Save a recovery copy:** How often unsaved work is stored, in case the computer stops. The copy stays on your computer. With Never, nothing can be recovered after a crash.
+6. **Reset all options:** Puts everything on this page back to how it was after the installation. Your projects are not touched.
 
 ### 13. Questions and problems
 
 | What you see | What to do |
 | --- | --- |
+| A part I need was not used | Press Choose objects..., tick it, and put the ticked ones together again. |
+| A part is called a guess because it cuts into its neighbor | The file has it there, or it fits nowhere better, but it overlaps a little. Look at it from all sides. If it is right, press Accept place. Make room can remove the overlap inside. |
+| Rings, lids or loose pieces get no place | Parts that lie in each other with a lot of play leave no trace that the app could follow. Place them by hand. |
+| I want to report a problem | Press Save report... in Assemble, or copy the messages at the bottom. Open an issue on the GitHub page of 3MFusion and describe what you did, the version, your system, and what you expected. Attach a model only if you may share it. |
 | Assembling takes very long | The time grows with the number of parts and their detail, and the app takes the time it needs to be right. Delete parts you do not need, or select only the parts of one figure before you start. Cancel stops the search. |
 | Splitting takes very long | Models with a million triangles or more take minutes, because every painted detail is kept. Draft quality is faster and keeps the outside and the borders just as exact. |
 | The model comes out in several groups | Select all parts of one group and use Click where it goes. Groups that touch each other only a little often need this. |

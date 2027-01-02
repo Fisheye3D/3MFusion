@@ -44,6 +44,105 @@ def test_assembly_view_of_the_slicer_is_used(tmp_path):
     assert [d.palette[p.color].rgb for p in d.parts] == [PALETTE[p.color].rgb for p in parts]
 
 
+@pytest.mark.parametrize("right", [0, 1])
+def test_a_rough_assembly_view_tells_where_to_look(tmp_path, right):
+    """The view shows the parts pulled apart by a few millimetres, as some files do. Two pockets fit one plug
+    equally well, and only the view tells which one is meant."""
+    def corner(h, x, y):                            # fits in one turn only
+        return (m3.Manifold.cube((14, 14, h)) - m3.Manifold.cube((8, 9, 3 * h)).translate((6, 5, -h))).translate((x, y, 0))
+    def shapes(h):
+        yield m3.Manifold.cylinder(h, 8, 8, 64).translate((30, 15, 0)) + m3.Manifold.cube((12, 5, h)).translate((30, 12, 0))
+        yield m3.Manifold.cube((18, 9, h)).translate((55, 10, 0)) + m3.Manifold.cube((5, 14, h)).translate((55, 10, 0))
+        yield m3.Manifold.cylinder(h, 9, 9, 3).translate((33, 42, 0)) + m3.Manifold.cube((10, 4, h)).translate((33, 46, 0))
+        yield m3.Manifold.cube((20, 7, h)).translate((54, 40, 0)) + m3.Manifold.cube((6, 12, h)).translate((66, 40, 0))
+    spots = (4, 24), (84, 24)
+    plate = m3.Manifold.cube((104, 62, 14)).translate((0, 0, -6))
+    for x in (*shapes(20), *(corner(20, *q) for q in spots)):
+        plate -= x
+    parts = [body(plate, "Board"), *(body(x, "Plug %d" % i, 1) for i, x in enumerate(shapes(12))), body(corner(12, *spots[right]), "Corner", 2)]
+    view = turn((1, 2, 0), 33, (100, 50, 7))
+    apart = [np.eye(4)] + [turn((0, 0, 1), 0, (1.5, -1, 7 + k)) for k in range(5)]
+    d = read_any(bambu_file(tmp_path / "a.3mf", parts, plates(parts), [view @ m for m in apart]))
+    r = asm.assemble(d.parts)
+    assert error(d.parts, matrices(r), plates(parts)) < 0.2
+    assert any("close by" in x for x in r.journal)
+
+
+def test_a_saved_place_that_cuts_in_a_little_is_kept_as_a_guess():
+    """A shoe: every other part is where the file has it, and 5 % of the shoe stands in the leg."""
+    parts = tower()
+    top = max(p.vertices[:, 2].max() for p in parts)
+    high = max(parts, key=lambda p: p.vertices[:, 2].max())
+    x, y = high.vertices[high.vertices[:, 2] > top - 1e-3][:, :2].mean(0)
+
+    def run(deep):                                  # the stud has no hole to go into
+        stud = m3.Manifold.cube((4, 4, deep + 1), True).translate((0, 0, (1 - deep) / 2))
+        every = [*parts, body((m3.Manifold.cube((8, 8, 8), True).translate((0, 0, 4)) + stud).translate((x, y, top)), "Shoe", 2)]
+        out = []
+        for k, p in enumerate(every):               # laid out on the plate, and the original coordinates stored
+            m = turn((0, 0, 1), 25 * k, (70 * k, 5, 0))
+            c = p.vertices.mean(0)
+            q = p.moved(turn((0, 0, 1), 0, -c)).moved(m)
+            q.transform = m
+            q.metadata = {**p.metadata, "source_offset": tuple(c), "placed": m}
+            out.append(q)
+        return asm.assemble(out)
+    r = run(2)                                      # 6 % of it
+    assert r.placements[-1].basis == asm.UNCERTAIN and r.placements[-1].group == r.placements[0].group
+    assert "cuts into" in r.placements[-1].reason
+    r = run(6)                                      # 16 %: that is no fit at all
+    assert r.placements[-1].basis != asm.MATCHED and "cuts into its neighbour a little" not in r.placements[-1].reason
+
+
+def test_a_joint_with_a_plug_in_both_halves_closes():
+    """An arm and a hand with a hole each, deeper than half a plug, and two equal plugs. With a plug at the bottom of both holes the
+    joint cannot close, so one has to go out again. Seen on a real figure, whose hands stayed apart from it."""
+    def half(w, d, up, h):
+        s = m3.Manifold.cylinder(h, w, 0.8 * w, 48).scale((1, d, 1)) + m3.Manifold.cube((w * 0.7, 5, h)).translate((w * 0.4, 2, 0))
+        return (s if up else s.mirror((0, 0, 1))) - m3.Manifold.cube((12.4, 7.3, 19), True)
+    plug = m3.Manifold.cube((12.2, 7.1, 13), True)
+    hand = half(13, 0.8, True, 18) + m3.Manifold.sphere(8, 32).translate((-5, 4, 17))
+    parts, used = scatter([body(half(17, 0.9, False, 30), "Arm"), body(hand, "Hand", 1), body(plug, "Plug 1", 2), body(plug, "Plug 2", 2)])
+    r = asm.assemble(parts)
+    arm, q = r.placements[:2]
+    assert arm.group == q.group and asm.UNCERTAIN in (arm.basis, q.basis), r.journal
+    # The plug goes in turned by half a turn as well, so the right way round is either shown or offered as the next place.
+    ways = [(arm.matrix, q.matrix), *((m @ arm.matrix, q.matrix) for m, _ in arm.others), *((arm.matrix, m @ q.matrix) for m, _ in q.others)]
+    assert min(error(parts[:2], w, used[:2]) for w in ways) < 0.6
+
+
+def test_loose_pins_are_not_joined_to_each_other():
+    """Two equal round pins lie flat end to end, with the same triangles on both faces. That was called certain. And pins that
+    found no hole were called second copies of a part in the figure, although none of them was in it."""
+    pin = m3.Manifold.cylinder(34, 9, 9, 48)
+    block = m3.Manifold.cube((60, 50, 40), True)
+    top = m3.Manifold.cube((60, 50, 30), True) + m3.Manifold.cube((20, 14, 12), True).translate((9, 5, -18))
+    base = block - m3.Manifold.cube((20.2, 14.2, 12.2), True).translate((9, 5, 17))
+    parts, _ = scatter([body(base, "Base"), body(top, "Top", 1), body(pin, "Pin_L", 2), body(pin, "Pin_R", 2)])
+    r = asm.assemble(parts)
+    a, b, p, q = r.placements
+    assert a.group == b.group
+    assert p.basis == q.basis == asm.UNPLACED and p.group != q.group, r.journal
+    assert asm.SPARE not in (p.reason, q.reason)
+
+
+def test_parts_that_float_beside_the_figure_are_a_guess():
+    """A cuff with its plug hung in the air beside the figure. Nothing but the file had put it there, and it was called certain."""
+    from types import SimpleNamespace as N
+    parts = [N(name=str(i), vertices=np.array([[0, 0, float(i)]]), metadata={}, source="a") for i in range(5)]
+    pieces = [N(area=a, volume=a) for a in (100, 90, 80, 20, 5)]
+    def run(joined):
+        res = [N(basis=b, group=0, reason="", others=[], partners=[1], matrix=np.eye(4), evidence=[], confidence=1.0)
+               for b in (asm.MATCHED, asm.MATCHED, asm.SAVED, asm.KEPT, asm.MATCHED)]
+        def mark(i, basis, conf, reason="", others=()):
+            res[i].basis, res[i].confidence, res[i].reason = basis, conf, reason
+        asm._stand_alone(parts, range(5), res, pieces, {k: N(area=20.0, overlap=0.0) for k in joined}, mark)
+        return [r.basis for r in res]
+    body = [(0, 1), (1, 2), (3, 4)]
+    assert run(body) == [asm.MATCHED, asm.MATCHED, asm.SAVED, asm.UNCERTAIN, asm.UNCERTAIN]
+    assert run([*body, (2, 3)]) == [asm.MATCHED, asm.MATCHED, asm.SAVED, asm.KEPT, asm.MATCHED]
+
+
 def test_components_of_one_object_keep_their_places(tmp_path):
     parts = tower()[:3]
     write_3mf(parts, PALETTE, tmp_path / "c.3mf", assembled=True)
@@ -470,6 +569,46 @@ def test_sections_on_square_plugs_go_together(seed):
     assert not any("stopped after" in n for n in r.notes)
     x = judge(case, r)
     assert x["right"] == x["parts"] == 8 and not x["wrong_sure"]
+
+
+def test_two_plugs_in_one_joint_do_not_block_it(monkeypatch):
+    """Each plug may go into either half of a joint. Here both are led into the same joint, as it happened on a Mac with an
+    Intel chip. Then no section fits any more until one of the plugs tries the next hole."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parents[1] / "benchmarks"))
+    from models import plug_cases
+    from run import judge
+    from threemfusion.geometry import evidence
+    case = next(m for m in plug_cases(3) if m.__defaults__[-1] == "plug-3-sections")()
+    owner = next(c for c in vars(evidence).values() if isinstance(c, type) and "places" in vars(c))
+    real, plugs = owner.places, {6, 7}
+    middle = {k: np.append(case.parts[k].vertices.mean(0), 1) for k in plugs}
+    spot = case.truth[6] @ middle[6]
+    housed, freed = set(), []
+
+    def places(self, core, at, k, own, *a, **kw):
+        """First come the plugs, and they only see the holes of one joint. So the order of the search does not matter."""
+        got = real(self, core, at, k, own, *a, **kw)
+        if freed or sys._getframe(1).f_code.co_name == "other_hole":
+            freed.append(True)
+            return got
+        for group in (at, own):
+            housed.update(plugs & set(group) if len(group) > 1 else ())
+        for some, others, moves in ((own, at, True), (at, own, False)):
+            if len(some) == 1 and set(some) <= plugs and set(others) - plugs:
+                plug, section = next(iter(some)), min(set(others) - plugs)
+
+                def there(f):
+                    m = f.matrix if moves else np.linalg.inv(f.matrix)
+                    return case.truth[section] @ np.linalg.inv(others[section]) @ m @ some[plug] @ middle[plug]
+                return [x for x in got if np.linalg.norm(there(x[0]) - spot) < 6]
+        return got if housed == plugs else []
+    monkeypatch.setattr(owner, "places", places)
+    r = asm.assemble(case.parts, budget=1800)
+    x = judge(case, r)
+    assert x["right"] == 8 and not x["wrong_sure"]
+    assert any(j.startswith("Tried in another hole") for j in r.journal)
 
 
 def test_of_two_parts_in_one_place_only_one_is_certain():

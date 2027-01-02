@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "threemfusion"
-version = "0.6.0"
+version = "0.6.1"
 description = "3MFusion: split painted multicolor 3MF models into printable solid parts, and assemble models from separate parts."
 readme = "README.md"
 license = "LicenseRef-MIT-with-Commons-Clause"

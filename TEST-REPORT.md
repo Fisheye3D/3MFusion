@@ -1,17 +1,17 @@
 # Test report
 
-Version 0.6.0, 1 January 2027. Windows 11, Intel Core i9-10900K, 32 GB of memory, GeForce RTX 3090, Python 3.13.
+Version 0.6.1, 1 January 2027. Windows 11, Intel Core i9-10900K, 32 GB of memory, GeForce RTX 3090, Python 3.13.
 
 ## Summary
 
-- **Automated tests:** 258 of 258 passed on Windows 11 on the final code. GitHub runs the tests that need no display on Windows, Linux (Intel/AMD and ARM) and macOS (Apple silicon and Intel), and the window tests on both kinds of Linux. Two assembly tests fail on Intel Macs, where parts that belong together were not recognized as certain. The Intel Mac version is held back until that is fixed.
-- **Splitting:** 15 painted models with the final code. Every part was closed, and 0 to 0.21 percent of the surface has a color other than the paint. The fourteen that were also measured with 0.5.0 are all closer to the paint now. Five models take longer than before.
-- **Assembly:** on six real models and three made-up sets with a known answer, no part was called certain in a wrong place. Seven models were timed against 0.5.0, one after the other with loading included, and all seven were faster. Eight more were run with 0.6.0 only.
+- **Automated tests:** 269 of 269 passed on Windows 11 on the final code. GitHub runs the tests that need no display on Windows, Linux (Intel/AMD and ARM) and macOS (Apple silicon and Intel), and the window tests on both kinds of Linux.
+- **Splitting:** the way a model is split has not changed since 0.6.0. Then 15 painted models were measured. Every part was closed, and 0 to 0.21 percent of the surface has a color other than the paint. The fourteen that were also measured with 0.5.0 are all closer to the paint now. Five models take longer than before.
+- **Assembly:** on six real models and three made-up sets with a known answer, no part was called certain in a wrong place. Fourteen real models gave the same counts of certain, guessed and missing parts as 0.6.0, in about the same time. Of eight new ones three came out better than before the last corrections. Seven more were kept aside and run at the end.
 - **Packaged Windows app:** built with PyInstaller. It passed its self-test (split, export, reading back, reassembly) and a window test in which it presses its own buttons, from import to export, for one split and one painted model. File dialogs were not part of that. The installer was built with Inno Setup, installed without questions into a test folder, passed the self-test there, and removed itself completely.
-- **OrcaSlicer 2:** opened the exported parts of five split models, 18 parts, and called every one manifold.
+- **OrcaSlicer 2:** opened one split and one assembled model of 0.6.1 and called both manifold. With 0.6.0 it did so for 18 parts of five split models.
 - **Bambu Studio 2:** its command line read three exports of 0.5.0 without an error. The file format has not changed since. Its window was not used.
 - **Real models:** they are other people's work, so they are neither included nor listed here.
-- **Installers for macOS and Linux:** built by GitHub, where each packaged app passed its self-test (split, export, reading back, reassembly). A file is only published when its system passed all tests. Nobody has used them on a real Mac or Linux computer yet, and their windows have not been looked at.
+- **Installers for macOS and Linux:** built by GitHub, where each packaged app passed its self-test (split, export, reading back, reassembly). A file is only published when its system passed all tests. Nobody has reported using them on a real Mac or Linux computer yet, and their windows have not been looked at.
 - **Not tested:** a second Windows computer, and a real print. See [known limitations](KNOWN-LIMITATIONS.md).
 
 ## Precision and speed of splitting
